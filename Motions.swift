@@ -6,6 +6,9 @@ struct HandShape {
     let size: Double              // The length of the palm, in image heights.
     let turn: Double?             // Clockwise as the user sees it, in degrees.
     let thumbUp: Double           // How far the thumb is above everything else, in palm lengths.
+    let fingersUp: Double         // How far the index and middle fingertips are above their knuckles, in palm lengths.
+    let width: Double             // From the index to the little knuckle, in palm lengths.
+    let thumbGap: Double          // From the thumb to the middle fingertip, in palm lengths. A snap begins with them together.
     let reaches: [Double]         // How far the fingertips are from the wrist, compared with their knuckles.
 
     init?(_ hand: HandPoints?, aspect: Double) {
@@ -26,6 +29,12 @@ struct HandShape {
         turn = seen.count >= 3 ? atan2(middle.x - wrist.x, wrist.y - middle.y) * 180 / .pi : nil
         let highest = (seen + ["index", "middle", "ring", "little"].compactMap { point($0 + "Tip") }).map(\.y).min()!
         thumbUp = point("thumbTip").map { (highest - $0.y) / size } ?? 0
+        thumbGap = point("thumbTip").flatMap { thumb in point("middleTip").map { hypot(thumb.x - $0.x, thumb.y - $0.y) / size } } ?? .infinity
+        let raised = zip(["index", "middle"], knuckles).compactMap { name, knuckle in
+            knuckle.flatMap { knuckle in point(name + "Tip").map { (knuckle.y - $0.y) / size } }
+        }
+        fingersUp = raised.count == 2 ? (raised[0] + raised[1]) / 2 : 0
+        width = knuckles[0].flatMap { index in knuckles[3].map { hypot(index.x - $0.x, index.y - $0.y) / size } } ?? 0
         reaches = zip(["index", "middle", "ring", "little"], knuckles).compactMap { name, knuckle in
             guard let knuckle, let tip = point(name + "Tip"), far(knuckle) > 0.01 else { return nil }
             return far(tip) / far(knuckle)
@@ -35,6 +44,10 @@ struct HandShape {
     var isOpen: Bool { reaches.count >= 3 && reaches.filter { $0 >= 1.4 }.count >= 3 }
     /// Only the index finger is up. They come in the order index, middle, ring, little, if all are seen.
     var isPoint: Bool { reaches.count == 4 && reaches[0] >= 1.4 && reaches.dropFirst().allSatisfy { $0 < 1.15 } }
+    /// All fingers straight up, and the hand not seen from its side.
+    var isPalm: Bool { reaches.count == 4 && reaches.allSatisfy { $0 >= 1.5 } && abs(turn ?? 90) <= 30 && width >= 0.45 }
+    /// Only the index and middle fingers are straight.
+    var isTwo: Bool { reaches.count == 4 && reaches[0] >= 1.4 && reaches[1] >= 1.4 && reaches[2] < 1.25 && reaches[3] < 1.25 && thumbGap > 0.6 }
     var isThumbUp: Bool { thumbUp >= 0.35 && reaches.count >= 3 && reaches.allSatisfy { $0 < 1.25 } }
     var isFist: Bool { !isThumbUp && reaches.count >= 3 && reaches.allSatisfy { $0 < 1.15 } }
 }
@@ -216,5 +229,116 @@ struct Stretch {
         return CGRect(
             x: part.isRight ? area.maxX - width : area.minX, y: part.isLow ? area.maxY - height : area.minY,
             width: width, height: height)
+    }
+}
+
+/// Which of the hands in the picture the motions follow: the one from before, or else the nearest to the camera.
+struct HandChoice {
+    private var last: (time: Double, x: Double, y: Double)?
+
+    mutating func choose(_ hands: [HandPoints], aspect: Double, at time: Double) -> HandPoints? {
+        let all = hands.map { ($0, HandShape($0, aspect: aspect)) }
+        let seen = all.compactMap { hand, shape in shape.map { (hand, $0) } }
+        guard !seen.isEmpty else { return hands.first }
+        var chosen = seen.max { $0.1.size < $1.1.size }!
+        if let last, time - last.time < 0.3 {
+            func far(_ shape: HandShape) -> Double { hypot(shape.x - last.x, shape.y - last.y) / shape.size }
+            chosen = seen.min { far($0.1) < far($1.1) }!
+            // The other hand is not this one having jumped there.
+            if far(chosen.1) > 1.5 + 10 * (time - last.time) { return nil }
+        }
+        last = (time, chosen.1.x, chosen.1.y)
+        return chosen.0
+    }
+}
+
+/// Two fingers that point up or down, for as long as they do. The hand itself can stay where it is.
+struct TwoFingerScroll {
+    /// Seconds before it starts, so that a passing shape does nothing.
+    static let wait = 0.35
+    /// Points a second, at first and after two more seconds.
+    static let slow = 450.0, fast = 1500.0
+
+    private var isUp = false
+    private var since: Double?
+    private var latest = -Double.infinity
+    private(set) var isOn = false
+
+    /// How far the page goes with this image, in points, up is positive. Nil if they do not scroll.
+    mutating func process(_ shape: HandShape?, at time: Double) -> Double? {
+        // A misread image or two do not end it.
+        if time - latest > 0.15 { since = nil; isOn = false }
+        guard let shape, shape.isTwo, abs(shape.fingersUp) >= 0.5 else { return nil }
+        if since == nil || (shape.fingersUp > 0) != isUp {
+            isUp = shape.fingersUp > 0
+            since = time
+            isOn = false
+        }
+        let passed = time - latest, held = time - since!
+        latest = time
+        guard held >= Self.wait else { return nil }
+        isOn = true
+        let speed = Self.slow + (Self.fast - Self.slow) * min((held - Self.wait) / 2, 1)
+        return (isUp ? 1 : -1) * speed * min(passed, 0.1)
+    }
+}
+
+/// A flat palm that is held up to the camera and kept still.
+struct PalmHold {
+    enum Length { case short, long }
+    static let short = 0.8, long = 2.0
+
+    private var past: [(time: Double, x: Double, y: Double, size: Double)] = []
+    private var since: Double?
+    private var told = 0
+
+    /// Says once that it was held for a short while, and once more if it goes on.
+    mutating func process(_ shape: HandShape?, at time: Double) -> Length? {
+        if let last = past.last, time - last.time > 0.25 { self = PalmHold() }
+        guard let shape, shape.isPalm else { return nil }
+        past.append((time, shape.x, shape.y, shape.size))
+        past.removeAll { $0.time < time - 0.5 }
+        let first = past[0]
+        // It moved, so it is something else, such as a slide.
+        if hypot(shape.x - first.x, shape.y - first.y) > 0.4 * shape.size { self = PalmHold(); return nil }
+        let start = since ?? time
+        since = start
+        if told == 0, time - start >= Self.short { told = 1; return .short }
+        if told == 1, time - start >= Self.long { told = 2; return .long }
+        return nil
+    }
+}
+
+/// Whether motions count. A palm turns them on, and they go off once nothing was done with them for a while.
+struct OnOff {
+    static let pause = 10.0
+    private(set) var isOn = false
+    private var acted = -Double.infinity
+    /// The palm that turned it on does not turn it off, however long it stays.
+    private var isSamePalm = false
+
+    /// Returns whether it changed.
+    mutating func see(_ palm: PalmHold.Length, at time: Double) -> Bool {
+        switch palm {
+        case .short:
+            isSamePalm = !isOn
+            guard !isOn else { return false }
+            isOn = true
+            acted = time
+            return true
+        case .long:
+            guard isOn, !isSamePalm else { return false }
+            isOn = false
+            return true
+        }
+    }
+    /// Something on the screens was changed by hand. Looking around is not enough.
+    mutating func act(at time: Double) { acted = time }
+    /// Returns whether it went off just now.
+    mutating func rest(at time: Double, isHolding: Bool) -> Bool {
+        if isHolding { acted = time }
+        guard isOn, time - acted >= Self.pause else { return false }
+        isOn = false
+        return true
     }
 }

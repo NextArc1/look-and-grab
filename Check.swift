@@ -1,7 +1,109 @@
 import AppKit
 
 /// Checks the rules without a camera, and the pinch on a recording of Fling's camera test.
+/// Prints the claps in a sound file: one sound a line, 16000 floats a second.
+func checkSound(_ path: String) {
+    let data = try! Data(contentsOf: URL(fileURLWithPath: path))
+    let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    var sound = ClapSound(), all: [String] = []
+    for start in stride(from: 0, to: samples.count, by: 512) {
+        let part = Array(samples[start..<min(start + 512, samples.count)])
+        all += sound.process(part, endingAt: Double(start + part.count) / ClapSound.rate).map { String(format: "%.2f", $0.time) }
+    }
+    print(all.joined(separator: " "))
+}
+
+/// The rules of the styles.
+private func checkStyles() {
+    for (text, style) in [("Batman mode", Style.batman), ("bat man mode.", .batman), ("Go to Iron Man mode", .ironMan), ("OK, regular mode please", .regular)] {
+        precondition(Style.said(text) == style, text)
+    }
+    for text in ["Batman", "I think Batman mode should be darker", "Batman mode is cool", "mode", "", "the regular mode is on"] {
+        precondition(Style.said(text) == nil, text)
+    }
+
+    var desk = Presence(), time = 0.0, changes: [String] = []
+    func pass(_ seconds: Double, face: Bool, idle: (Double) -> Double) {
+        for step in 0..<Int(seconds * 30) {
+            time += 1.0 / 30
+            if let change = desk.see(isFace: face, isHand: false, idle: idle(Double(step) / 30), at: time) { changes.append("\(change)") }
+        }
+    }
+    pass(60, face: true) { $0 }
+    pass(19, face: false) { 60 + $0 }
+    pass(5, face: true) { 80 + $0 }
+    precondition(changes.isEmpty, "a short look away")
+    pass(60, face: false) { _ in 1 }
+    precondition(changes.isEmpty, "somebody types without being seen")
+    pass(25, face: false) { $0 }
+    precondition(changes == ["left"])
+    pass(0.1, face: true) { 30 + $0 }
+    pass(2, face: false) { 30 + $0 }
+    precondition(changes == ["left"], "one wrong image")
+    pass(1, face: true) { 40 + $0 }
+    precondition(changes == ["left", "back"])
+    pass(25, face: false) { 40 + $0 }
+    pass(1, face: false) { _ in 0.1 }
+    precondition(changes == ["left", "back", "left", "back"], "the mouse brings it back")
+
+    var light = Spotlight()
+    precondition(light.look(at: 0, time: 0) && !light.look(at: 1, time: 1) && !light.look(at: 0, time: 1.2))
+    precondition(!light.look(at: 1, time: 2) && !light.look(at: nil, time: 2.1) && !light.look(at: 1, time: 2.2) && light.look(at: 1, time: 2.6) && light.screen == 1)
+
+    // Sessions as Claude Code writes them.
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("look-check-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = folder.appendingPathComponent("p"), start = Date().addingTimeInterval(-60)
+    try! FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    let form = ISO8601DateFormatter()
+    form.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let now = form.string(from: Date()), old = form.string(from: Date().addingTimeInterval(-600))
+    func line(_ type: String, _ reason: String, _ date: String, _ place: String, _ more: String = "") -> String {
+        "{\"type\":\"\(type)\",\"isSidechain\":false,\"cwd\":\"/x/\(place)\",\"timestamp\":\"\(date)\",\"message\":{\"stop_reason\":\"\(reason)\"}\(more)}\n"
+    }
+    let rest = "{\"type\":\"system\"}\nnot json\n"
+    for (name, text) in [
+        ("done", line("user", "", now, "shop") + line("assistant", "end_turn", now, "elsewhere") + "{\"type\":\"ai-title\",\"aiTitle\":\"New name\"}\n" + rest),
+        ("working", line("assistant", "end_turn", now, "a") + line("assistant", "tool_use", now, "a") + rest),
+        ("asked", line("assistant", "end_turn", now, "b") + line("user", "", now, "b")),
+        ("before", line("assistant", "end_turn", old, "c") + rest),
+        ("failed", line("assistant", "stop_sequence", now, "my-site", ",\"isApiErrorMessage\":true")),
+    ] { try! text.write(to: project.appendingPathComponent(name + ".jsonl"), atomically: true, encoding: .utf8) }
+    let news = Agents(folder: folder).news(since: start)
+    precondition(news == .init(finished: ["shop"], stopped: ["my site"]), "\(news)")
+    precondition(Agents.sentence(news) == "One A.I. finished, in shop. One stopped with an error, in my site.")
+    precondition(Agents.sentence(.init()) == nil && spoken(minutes: 30) == nil && spoken(minutes: 2400) == "40 minutes" && spoken(minutes: 3700) == "one hour")
+    let began = Date(), real = Agents().news(since: Date().addingTimeInterval(-3 * 3600))
+    print(String(format: "styles pass; real sessions read in %.0f ms: %d finished, %d with an error", Date().timeIntervalSince(began) * 1000, real.finished.count, real.stopped.count))
+    let titled = Agents(folder: folder).sessions(since: start)
+    precondition(titled.count == 4 && titled.filter { $0.state == .working }.count == 2, "\(titled)")
+    precondition(titled.first { $0.id == "done.jsonl" }?.title == "New name", "\(titled)")
+
+    var watch = Watch()
+    func one(_ state: Agents.State, _ seconds: Double) -> Int {
+        let now = start.addingTimeInterval(seconds)
+        return watch.see([.init(id: "a", title: "", project: "a", state: state, date: now)], at: now).count
+    }
+    precondition(one(.finished, 0) == 0 && one(.working, 10) == 0 && one(.finished, 40) == 0, "a short answer")
+    precondition(one(.working, 50) == 0 && one(.working, 100) == 0 && one(.finished, 200) == 1 && one(.finished, 205) == 0)
+    precondition(one(.working, 300) == 0 && one(.stopped, 310) == 1, "an error is always told")
+    var vitals = Vitals()
+    _ = vitals.processor()
+    usleep(200_000)
+    let busy = vitals.processor(), full = Vitals.memory()
+    precondition((0...1).contains(busy) && (0.02...1).contains(full), "\(busy) \(full)")
+    print(String(format: "processor %.0f%%, memory %.0f%%", busy * 100, full * 100))
+    for (hour, words) in [(3, "Good evening."), (8, "Good morning."), (13, "Good afternoon."), (20, "Good evening.")] {
+        precondition(greeting(at: Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date())!) == words)
+    }
+    for kind in Sounds.Kind.allCases {
+        let samples = Sounds.samples(kind), peak = samples.map(abs).max()!
+        precondition(peak > 0.2 && peak <= 1 && samples.allSatisfy(\.isFinite) && NSSound(data: Sounds.file(samples)) != nil, "\(kind)")
+    }
+}
+
 func check(_ path: String) {
+    checkStyles()
     // Screen 1 is below screen 0, screen 2 to the right of both. Up and down only the eyes change.
     var model = GazeModel()
     for (screen, across, eye) in [(0, 0.3, 0.13), (1, 0.0, 0.10), (2, -0.8, 0.13)] {
@@ -102,6 +204,21 @@ func check(_ path: String) {
             if knob.update(turn, at: frame.time) != nil, !wasOn { turns += 1; print("        knob on", frame.time - start!) }
         }
     }
+    // Both cameras, because one of them often saw two hands. Nobody clapped, but here two knocks are heard every two
+    // seconds, so only what the camera sees keeps it from locking.
+    for isSide in [true, false] {
+        var clap = DoubleClap(), locks = 0, blocked = 0, pairs = 0, next = 0.0, knocks: [Double] = []
+        for frame in recording.frames where frame.isSide == isSide {
+            if next == 0 { next = frame.time + 1 }
+            if frame.time > next + 0.5 { knocks += [next, next + 0.3]; next += 2; pairs += 1 }
+            let heard = knocks.map { ClapSound.Heard(time: $0, loudness: -20) }
+            knocks = []
+            if clap.process(frame.hands, heard: heard, aspect: frame.aspectRatio, at: frame.time, isBusy: false) { locks += 1 }
+            if clap.isClapping(at: frame.time) { blocked += 1 }
+        }
+        print("camera \(isSide ? 1 : 2): \(locks) false locks from \(pairs) double knocks, \(blocked) images taken for clapping")
+        precondition(locks * 20 <= pairs)
+    }
     print("volume changed by mistake while only holding: \(turns)")
     print("checks passed")
 }
@@ -133,7 +250,10 @@ private func checkHands() {
     let open = hand(index: 1, middle: 1), one = hand(index: 0.1, middle: 0.9), two = hand(index: 0.12, middle: 0.15)
     let fist = hand(index: 0.1, middle: 0.1, others: 0.7)
     let press = hand(index: 0.6, middle: 0.1, others: 0.9), struck = hand(index: 0.6, middle: 0, others: 0.9, isStruck: true)
-    func expect(_ events: [HandEvent], _ wanted: [HandEvent], _ name: String) {
+    /// An open hand that rests is also a palm. That is checked on its own.
+    func isPalm(_ event: HandEvent) -> Bool { if case .palm = event { return true } else { return false } }
+    func expect(_ all: [HandEvent], _ wanted: [HandEvent], _ name: String) {
+        let events = wanted.contains(where: isPalm) ? all : all.filter { !isPalm($0) }
         precondition(events == wanted, "\(name): \(events)")
     }
     expect(run([(1, { _ in open }), (1, { _ in one }), (1, { _ in open })]), [.grab, .letGo(withTwo: false)], "one finger")
@@ -185,6 +305,106 @@ private func checkHands() {
     expect(run(stroke(1, seconds: 1.2)), [], "raised slowly")
     expect(run([(1, { _ in nil })] + stroke(1, seconds: 0.25).dropFirst()), [], "raised into the picture")
     expect(run(stroke(-1, seconds: 0.25).dropLast() + [(1, { _ in nil })]), [], "taken out of the picture")
+
+    // Two fingers up, 0.2 image heights is one palm length.
+    let twoUp = pointing.merging(["middleTip": Point3(x: 0.5, y: 0.72, confidence: 0.9)]) { $1 }
+    /// Upside down around the wrist, and back into the picture.
+    let twoDown = twoUp.mapValues { Point3(x: $0.x, y: 1 - $0.y, confidence: $0.confidence) }
+    /// Points scrolled up and down, and the events.
+    func scrolled(_ steps: [(Double, (Double) -> HandPoints?)], rate: Double = 30) -> (Double, Double, [HandEvent]) {
+        var motions = HandMotions(), time = 0.0, up = 0.0, down = 0.0, events: [HandEvent] = []
+        for (seconds, shape) in steps {
+            for i in 0..<Int((seconds * rate).rounded()) {
+                events += motions.process(shape(Double(i) / rate), aspect: 1, at: time, isBusy: false)
+                if let step = motions.scroll { if step > 0 { up += step } else { down -= step } }
+                time += 1 / rate
+            }
+        }
+        return (up, down, events.filter { !isPalm($0) })
+    }
+    for rate in [30.0, 15] {
+        let up = scrolled([(1.35, { _ in twoUp }), (0.5, { _ in curled })], rate: rate)
+        precondition(up.0 > 550 && up.0 < 900 && up.1 == 0 && up.2 == [.scroll], "two fingers up for a second, \(up)")
+        let down = scrolled([(1.35, { _ in twoDown }), (0.5, { _ in nil })], rate: rate)
+        precondition(down.1 > 550 && down.1 < 900 && down.0 == 0 && down.2 == [.scroll], "two fingers down, \(down)")
+        let both = scrolled([(1, { _ in twoUp }), (0.1, { _ in nil }), (1, { _ in twoDown })], rate: rate)
+        precondition(both.0 > 200 && both.1 > 200, "one after the other, \(both)")
+    }
+    precondition(scrolled([(0.25, { _ in twoUp }), (1, { _ in curled })]).2 == [], "two fingers for a moment")
+    precondition(scrolled([(2, { _ in pointing })]).2 == [.point], "one finger does not scroll")
+
+    // A flat palm.
+    let flat = open.merging(["indexTip": Point3(x: 0.42, y: 0.7, confidence: 0.9), "middleTip": Point3(x: 0.5, y: 0.72, confidence: 0.9),
+                             "ringTip": Point3(x: 0.55, y: 0.7, confidence: 0.9), "littleTip": Point3(x: 0.62, y: 0.64, confidence: 0.9),
+                             "thumbTip": Point3(x: 0.3, y: 0.45, confidence: 0.9)]) { $1 }
+    precondition(run([(0.6, { _ in flat })]) == [], "a palm for a moment")
+    expect(run([(1.2, { _ in flat })]), [.palm(.short)], "a palm")
+    expect(run([(4, { _ in flat })]), [.palm(.short), .palm(.long)], "a palm that stays")
+    expect(run([(3, { t in lift(0.12 * sin(t * 5), flat) })]).filter(isPalm).map { _ in .lock }, [], "a waving hand")
+    precondition(!(run([(2, { _ in curled })]) + run([(2, { _ in twoUp })]) + run([(2, { _ in pointing })])).contains(where: isPalm), "no palm")
+    var onOff = OnOff()
+    precondition(onOff.see(.short, at: 0) && onOff.isOn && !onOff.see(.long, at: 1.2) && onOff.isOn, "the same palm does not turn it off")
+    precondition(!onOff.rest(at: 9.9, isHolding: false))
+    onOff.act(at: 9.9)
+    precondition(!onOff.rest(at: 19.8, isHolding: false) && !onOff.rest(at: 60, isHolding: true) && !onOff.rest(at: 69, isHolding: false))
+    precondition(onOff.rest(at: 70.1, isHolding: false) && !onOff.isOn && !onOff.rest(at: 90, isHolding: false), "ten seconds without a motion")
+    precondition(onOff.see(.short, at: 100) && !onOff.see(.short, at: 103) && onOff.see(.long, at: 104.2) && !onOff.isOn, "another long palm turns it off")
+    var left = 420.0, ticks = 0
+    while Scroller.step(left) != 0 { left -= Double(Scroller.step(left)); ticks += 1 }
+    precondition(abs(left) < 1 && ticks < 45, "it ends, \(left) \(ticks)")
+
+    // Two hands, 0.2 image heights is one palm length.
+    func both(_ gap: Double) -> [HandPoints] { [hand(x: 0.5 - gap * 0.1, index: 1, middle: 1), hand(x: 0.5 + gap * 0.1, index: 1, middle: 1)] }
+    /// How many times it locks, and what one hand alone would do meanwhile.
+    func clapped(_ times: Int, every: Double = 0.45, asOne: Bool = false, seconds: Double = 0.12, isBusy: Bool = false, rate: Double = 30, isHeard: Bool = false, apart: Double = 2.4, isBlurred: Bool = false) -> (Int, [HandEvent]) {
+        var clap = DoubleClap(), told = 0, choice = HandChoice(), motions = HandMotions(), locks = 0, events: [HandEvent] = []
+        for i in 0..<Int(rate * (2.5 + Double(times) * every)) {
+            let time = Double(i) / rate, since = time - 1, turn = since.truncatingRemainder(dividingBy: every)
+            var gap = apart
+            if since >= 0, since < Double(times) * every { gap = turn < seconds ? apart - (apart - 0.4) * turn / seconds : turn < seconds + 0.08 ? 0.4 : min(0.4 + (apart - 0.4) * (turn - seconds - 0.08) / seconds, apart) }
+            // Quick hands are only seen before and after, not in between.
+            let isMoving = since >= 0 && since < Double(times) * every
+            let hands = isBlurred && isMoving ? [] : asOne && gap < min(1.5, apart * 0.8) ? [hand(x: 0.5, index: 1, middle: 1)] : both(gap)
+            var heard: [ClapSound.Heard] = []
+            if isHeard, told < times, since >= Double(told) * every + seconds + 0.12 {
+                heard = [.init(time: 1 + Double(told) * every + seconds, loudness: -20)]
+                told += 1
+            }
+            if clap.process(hands, heard: heard, aspect: 1, at: time, isBusy: isBusy) { locks += 1 }
+            events += motions.process(choice.choose(hands, aspect: 1, at: time), aspect: 1, at: time, isBusy: isBusy || clap.isClapping(at: time))
+        }
+        return (locks, events.filter { !isPalm($0) })
+    }
+    /// The sound comes when the hands meet, and is known a little later.
+    for rate in [30.0, 20, 12] {
+        for every in [0.2, 0.3, 0.45, 0.7] {
+            for asOne in [false, true] {
+                for apart in [1.4, 1.8, 2.4] {
+                    func times(_ count: Int, isHeard: Bool = true) -> (Int, [HandEvent]) {
+                        clapped(count, every: every, asOne: asOne, seconds: every * 0.35, rate: rate, isHeard: isHeard, apart: apart)
+                    }
+                    let name = "\(rate) \(every) \(asOne) \(apart)"
+                    precondition(times(2) == (1, []), "two claps, \(name): \(times(2))")
+                    precondition(times(1) == (0, []) && times(3) == (0, []) && times(6) == (0, []), "another number of claps, \(name)")
+                    precondition(times(2, isHeard: false) == (0, []), "seen and not heard, \(name)")
+                }
+            }
+        }
+    }
+    precondition(clapped(2, isHeard: true, isBlurred: true).0 == 0, "heard, but the hands were never seen together")
+    precondition(clapped(2, isBusy: true, isHeard: true).0 == 0, "heard while typing")
+    // Below, both(2) is talking with both hands up.
+    precondition(clapped(2, every: 0.3, seconds: 0.1, isHeard: true, apart: 2.4).0 == 1)
+    // Snapping or knocking twice, with one hand, with none, or with the other one far away.
+    for hands in [[open], [], both(4), both(2)] {
+        var clap = DoubleClap(), locks = 0
+        for i in 0..<90 {
+            let heard = i == 30 || i == 42 ? [ClapSound.Heard(time: Double(i) / 30 - 0.1, loudness: -20)] : []
+            if clap.process(hands, heard: heard, aspect: 1, at: Double(i) / 30, isBusy: false) { locks += 1 }
+        }
+        precondition(locks == 0, "not two hands")
+    }
+    precondition(clapped(2, every: 1.4, isHeard: true).0 == 0, "two claps far apart")
 
     var knob = Knob(), change: Double?
     for i in 0..<30 { change = knob.update(10 * sin(Double(i)), at: Double(i) / 30) }
@@ -314,6 +534,15 @@ private func checkPretendWindows() {
     precondition(found([left], .topRight) == 0, "nothing there, so the only one")
     precondition(found([PretendWindow(two.frame)], nil) == nil, "on another screen")
     precondition(found([small, PretendWindow(one.frame, isFull: true)], .topLeft) == 1, "full screen")
+
+    // Only messages are emptied, never documents.
+    let page = CGRect(x: 0, y: 0, width: 1000, height: 800), chat = CGRect(x: 100, y: 650, width: 800, height: 120)
+    func clears(_ box: CGRect, _ words: String? = "Hello", document: String? = nil, title: String? = "Chat") -> Bool {
+        TextBox.mayClear(box: box, window: page, words: words, document: document, title: title)
+    }
+    precondition(clears(chat) && clears(chat, nil) && clears(chat, document: "https://example.com"), "a message")
+    precondition(!clears(page) && !clears(chat, String(repeating: "a", count: 5001)), "too large")
+    precondition(!clears(chat, document: "file:///notes.txt") && !clears(chat, title: "Plan - Google Docs"), "a document")
 
     // Moved and undone, ordinary and in full screen.
     for isFull in [false, true] {

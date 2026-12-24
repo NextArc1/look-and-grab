@@ -1,6 +1,7 @@
 import AppKit
 import AudioToolbox
 import CoreAudio
+import QuartzCore
 
 /// The volume of whatever the sound comes out of.
 enum Volume {
@@ -91,5 +92,55 @@ enum Volume {
                 onFailure()
             } }
         }
+    }
+}
+
+/// The lock screen, at once, as with Control + Command + Q.
+enum LockScreen {
+    /// macOS has no public call for it, and the keys are other ones on some keyboards. Returns whether it could.
+    static func lock() -> Bool {
+        guard let library = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
+              let symbol = dlsym(library, "SACLockScreenImmediate") else { return false }
+        return unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)() == 0
+    }
+}
+
+/// Turns the wheel under the pointer, evenly although the camera has only 30 images a second.
+@MainActor final class Scroller {
+    private var left = 0.0
+    private var timer: Timer?
+
+    /// When it last turned, so that it is not taken for the user's own mouse. Read from the camera's queue.
+    nonisolated static func wasJustTurned() -> Bool { lock.withLock { CACurrentMediaTime() - turnedAt < 1 } }
+    nonisolated private static let lock = NSLock()
+    nonisolated(unsafe) private static var turnedAt = -Double.infinity
+
+    /// In points, up is positive.
+    func push(_ points: Double) {
+        // A new direction counts at once.
+        if left * points < 0 { left = 0 }
+        left += points
+        guard timer == nil, left != 0 else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 90, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.turn() }
+        }
+    }
+    func stop() {
+        left = 0
+        timer?.invalidate()
+        timer = nil
+    }
+    private func turn() {
+        let step = Self.step(left)
+        guard step != 0 else { return stop() }
+        left -= Double(step)
+        Self.lock.withLock { Self.turnedAt = CACurrentMediaTime() }
+        let event = CGEvent(
+            scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState), units: .pixel, wheelCount: 1, wheel1: step, wheel2: 0, wheel3: 0)
+        event?.flags = []
+        event?.post(tap: .cghidEventTap)
+    }
+    nonisolated static func step(_ left: Double) -> Int32 {
+        abs(left) < 1 ? 0 : Int32((left * 0.14).rounded(.awayFromZero))
     }
 }

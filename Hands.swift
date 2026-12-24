@@ -15,6 +15,12 @@ enum HandEvent: Equatable {
     case thumbUp
     case up
     case down
+    /// Two fingers began to scroll.
+    case scroll
+    /// A flat palm, held still.
+    case palm(PalmHold.Length)
+    /// Two claps.
+    case lock
 }
 
 /// Turns what the camera sees of the hand into events. Snaps and slides are found by the code from Fling.
@@ -35,6 +41,10 @@ struct HandMotions {
     private var pointing = HeldShape { $0.isPoint }
     private var thumb = HeldShape { $0.isThumbUp }
     private var upDown = UpDownSwipe()
+    private var scroller = TwoFingerScroll()
+    private var palm = PalmHold()
+    /// How far two fingers scroll now, in points, up is positive.
+    private(set) var scroll: Double?
     /// The hand while it clearly holds something.
     private(set) var hold: Hold?
 
@@ -74,6 +84,16 @@ struct HandMotions {
         let isPoint = pointing.process(shape, at: time, needed: snaps.isQuiet(at: time - 1.8) ? 1.2 : 0.8)
         let isThumbUp = thumb.process(shape, at: time, needed: 0.8)
         let isUp = upDown.process(isPinching ? nil : shape, at: time)
+        if let held = palm.process(isPinching || isBusy ? nil : shape, at: time) { events.append(.palm(held)) }
+        let wasScrolling = scroller.isOn
+        scroll = nil
+        let step = scroller.process(isPinching ? nil : shape, at: time)
+        if let step, !isPinching, !isBusy, wasScrolling || time - ended > Self.quiet {
+            if !wasScrolling { events.append(.scroll) }
+            scroll = step
+            ended = time
+            return events
+        }
         guard !isPinching, !isBusy, time - ended > Self.quiet else { return events }
         if isSnap {
             lastSnap = time
