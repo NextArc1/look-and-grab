@@ -18,6 +18,23 @@ private func checkStyles() {
     for (text, style) in [("Batman mode", Style.batman), ("bat man mode.", .batman), ("Go to Iron Man mode", .ironMan), ("OK, regular mode please", .regular)] {
         precondition(Style.said(text) == style, text)
     }
+    for one in Style.allCases {
+        for text in ["\(one.rawValue) mode", "\(one.rawValue.lowercased()) mode.", "Switch to \(one.rawValue) mode please"] { precondition(Style.said(text) == one, text) }
+        precondition(Style.said(one.rawValue) == nil && Style.said("\(one.rawValue) mode is on") == nil && Style.said("I like \(one.rawValue) mode") == nil, one.rawValue)
+    }
+    precondition(Style.said("The Matrix mode") == .matrix && Style.said("deep see mode") == .deepSea && Style.said("dark mode") == nil && Style.said("commode") == nil)
+    precondition(Agents.doing("Edit", ["file_path": "/a/b/main.swift"]) == "Edits main.swift" && Agents.doing("Bash", ["command": "secret", "description": "Run the tests"]) == "Run the tests")
+    precondition(Agents.doing("Bash", ["command": "secret"]) == "Runs a command" && Agents.doing("mcp__x__update_plan", [:]) == nil)
+    precondition(Plan(steps: ["completed", "in_progress", "pending", "completed"]).share == 0.5 && Plan().share == nil)
+    MainActor.assumeIsolated {
+        // Nobody can hear them apart if two modes, or a mode and the mask, share a phrase.
+        for one in Style.allCases {
+            guard let world = World.of(one) else { continue }
+            let heard = SilentHost().phrases(of: world)
+            precondition(Set(heard).count == heard.count, "\(one.rawValue) hears the same twice")
+            for text in heard { precondition(Style.said(text) == nil && Mask.said(text) == nil && text.split(separator: " ").count > 1, "\(one.rawValue): \(text)") }
+        }
+    }
     for text in ["Batman", "I think Batman mode should be darker", "Batman mode is cool", "mode", "", "the regular mode is on"] {
         precondition(Style.said(text) == nil, text)
     }
@@ -79,14 +96,69 @@ private func checkStyles() {
     precondition(titled.count == 4 && titled.filter { $0.state == .working }.count == 2, "\(titled)")
     precondition(titled.first { $0.id == "done.jsonl" }?.title == "New name", "\(titled)")
 
+    // Sub-agents: at work, answered, handed back, set to work again after that, and stopped from outside.
+    let place = project.appendingPathComponent("done/subagents")
+    try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+    func part(_ type: String, _ reason: String, _ content: String) -> String { "{\"type\":\"\(type)\",\"message\":{\"stop_reason\":\"\(reason)\",\"content\":[\(content)]}}\n" }
+    let bash = "{\"type\":\"tool_use\",\"name\":\"Bash\"}", back = "{\"type\":\"tool_use\",\"name\":\"SubagentHandback\"}", result = "{\"type\":\"tool_result\"}", words = "{\"type\":\"text\"}"
+    let handed = part("assistant", "tool_use", back) + part("user", "", result)
+    let files = [
+        ("work", part("assistant", "tool_use", bash)), ("next", part("assistant", "tool_use", bash) + part("user", "", result)), ("answer", part("assistant", "end_turn", words)),
+        ("back", handed), ("again", handed + part("user", "", words)), ("killed", part("assistant", "tool_use", bash)),
+    ]
+    for (name, text) in files { try! text.write(to: place.appendingPathComponent("agent-\(name).jsonl"), atomically: true, encoding: .utf8) }
+    let parent = project.appendingPathComponent("done.jsonl"), later = form.string(from: Date().addingTimeInterval(1))
+    let notice = "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"\(later)\",\"content\":\"<task-notification><task-id>killed</task-id><status>killed</status></task-notification>\"}\n"
+    try! (String(contentsOf: parent, encoding: .utf8) + notice).write(to: parent, atomically: true, encoding: .utf8)
+    let team = Agents(folder: folder), busyOne = team.sessions(since: start).first { $0.id == "done.jsonl" }!
+    precondition(busyOne.state == .working && busyOne.helpers == 3, "\(busyOne)")
+    precondition(Board.ago(busyOne, at: Date()) == "3 sub-agents working" && team.news(since: start).finished.isEmpty)
+    for name in ["work", "next", "again"] { try! part("assistant", "end_turn", words).write(to: place.appendingPathComponent("agent-\(name).jsonl"), atomically: true, encoding: .utf8) }
+    precondition(team.news(since: start).finished == ["shop"], "all are done now")
+    // A command in the background: running, done, stopped, and one that is likely a server.
+    func launched(_ id: String, _ date: String) -> String { "{\"type\":\"user\",\"timestamp\":\"\(date)\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"Command running in background with ID: \(id). Output is\"}]}}\n" }
+    let hours = form.string(from: Date().addingTimeInterval(-7200)), said = line("assistant", "end_turn", now, "tests"), side = project.appendingPathComponent("side.jsonl")
+    let told = "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"\(now)\",\"content\":\"<task-notification><task-id>b1</task-id><status>completed</status>\"}\n"
+    let stop = "{\"type\":\"assistant\",\"timestamp\":\"\(now)\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"TaskStop\",\"input\":{\"task_id\":\"b1\"}}]}}\n"
+    for (text, isWaiting) in [(launched("b1", now) + said, true), (launched("b1", now) + told + said, false), (launched("b1", now) + stop + said, false), (launched("b1", hours) + said, false)] {
+        try! text.write(to: side, atomically: true, encoding: .utf8)
+        let one = Agents(folder: folder).sessions(since: start).first { $0.id == "side.jsonl" }!
+        precondition(one.isWaiting == isWaiting && one.state == (isWaiting ? .working : .finished), "\(one)")
+        precondition(Board.ago(one, at: Date()) == (isWaiting ? "waiting for a command" : "finished just now"))
+    }
+    for one in Agents().sessions(since: Date().addingTimeInterval(-3 * 3600)) { print("real session \(one.id.prefix(8)): \(Board.ago(one, at: Date()))") }
+
+    // The time that is left, from the steps of a plan.
+    var plan = Plan()
+    func call(_ input: [String: Any]) -> [String: Any] { ["type": "assistant", "message": ["content": [["type": "tool_use", "name": "mcp__x__update_plan", "input": input]]]] }
+    let zero = Date(timeIntervalSince1970: 0)
+    plan.take(call(["items": [["status": "in_progress"], ["status": "pending"], ["status": "pending"], ["status": "pending"]]]), at: zero)
+    precondition(plan.left(at: zero.addingTimeInterval(300)) == nil, "nothing is done yet")
+    plan.take(call(["advance": true]), at: zero)
+    precondition(plan.steps == ["completed", "in_progress", "pending", "pending"])
+    let early = plan.left(at: zero.addingTimeInterval(300))!
+    plan.take(["type": "user", "message": ["content": "<task-notification>"]], at: zero)
+    plan.take(call(["done": [2, 3], "start": 4]), at: zero)
+    let late = plan.left(at: zero.addingTimeInterval(300))!
+    precondition(early > late && (300...600).contains(early) && late < 200, "\(early) \(late)")
+    precondition(plan.left(at: zero.addingTimeInterval(20)) == nil, "too soon to tell")
+    plan.take(call(["advance": true]), at: zero)
+    precondition(plan.left(at: zero.addingTimeInterval(300)) == nil, "all steps are done")
+    plan.take(["type": "user", "message": ["content": "And now this"]], at: zero)
+    precondition(plan.steps.isEmpty && plan.began == nil)
+    precondition([40, 290, 1300, 3500, 5600].map(Plan.spoken) == ["about 1 min", "about 5 min", "about 20 min", "about 1 hour", "about 1.5 hours"])
+    precondition(Mask.said("Iron Man mask") == .on && Mask.said("Put on the Iron Man mask.") == .on && Mask.said("mask off") == .off && Mask.said("Take off the mask") == .off)
+    precondition(Mask.said("Iron Man mode") == nil && Mask.said("I like the Iron Man mask") == nil && Style.said("Iron Man mask") == nil)
+
     var watch = Watch()
     func one(_ state: Agents.State, _ seconds: Double) -> Int {
         let now = start.addingTimeInterval(seconds)
         return watch.see([.init(id: "a", title: "", project: "a", state: state, date: now)], at: now).count
     }
-    precondition(one(.finished, 0) == 0 && one(.working, 10) == 0 && one(.finished, 40) == 0, "a short answer")
-    precondition(one(.working, 50) == 0 && one(.working, 100) == 0 && one(.finished, 200) == 1 && one(.finished, 205) == 0)
-    precondition(one(.working, 300) == 0 && one(.stopped, 310) == 1, "an error is always told")
+    precondition(one(.finished, 0) == 0 && one(.working, 10) == 0 && one(.finished, 40) == 0 && one(.finished, 49) == 0, "a short answer")
+    precondition(one(.working, 50) == 0 && one(.working, 100) == 0 && one(.finished, 200) == 0 && one(.finished, 210) == 1 && one(.finished, 215) == 0)
+    precondition(one(.working, 220) == 0 && one(.finished, 380) == 0 && one(.working, 384) == 0 && one(.finished, 390) == 0 && one(.finished, 400) == 1, "it went on by itself in between")
+    precondition(one(.working, 500) == 0 && one(.stopped, 510) == 1, "an error is always told")
     var vitals = Vitals()
     _ = vitals.processor()
     usleep(200_000)
@@ -187,6 +259,38 @@ func check(_ path: String) {
         struct Frame: Decodable { let time: Double; let step: Int; let isNow: Bool; let isSide: Bool; let aspectRatio: Double; let hands: [HandPoints] }
         let steps: [Step]; let frames: [Frame]
     }
+    // What the AIs did, for the list while nobody is there.
+    let noon = Date(timeIntervalSince1970: 1_000_000)
+    func session(_ state: Agents.State, _ doing: String?) -> Agents.Session { .init(id: "a", title: "Login", project: "shop", state: state, date: noon, doing: doing) }
+    var steps = BoardKeeper.steps([], from: [], to: [session(.working, "Runs the tests")], at: noon)
+    precondition(steps.map(\.text) == ["Runs the tests"])
+    steps = BoardKeeper.steps(steps, from: [session(.working, "Runs the tests")], to: [session(.working, "Runs the tests")], at: noon)
+    precondition(steps.count == 1, "the same work is only told once")
+    steps = BoardKeeper.steps(steps, from: [session(.working, "Runs the tests")], to: [session(.finished, nil)], at: noon.addingTimeInterval(9))
+    precondition(steps.count == 2 && steps.contains { $0.text == "Finished: Login" })
+    precondition(MainActor.assumeIsolated { Hud.until(noon.addingTimeInterval(3000), from: noon) == "in 50 min" && Hud.until(noon.addingTimeInterval(9000), from: noon) == "in 2 h 30 min" && Hud.until(noon, from: noon) == "now" })
+    precondition(MainActor.assumeIsolated { Hud.span(188_000) == "2 days, 4 h" && Hud.speed(3_400_000) == "3.4 MB/s" })
+    precondition(Machine.plain("Google Chrome Helper (Renderer)") == "Google Chrome" && Machine.plain("Xcode") == "Xcode")
+    // The weather: an answer as it comes, a wrong one, and a place that is not exact.
+    let sky = Data("""
+    {"current":{"temperature_2m":55.2,"apparent_temperature":51.7,"weather_code":3,"is_day":0},
+     "hourly":{"time":[996400,1003600,1007200],"precipitation_probability":[90,20,70]},"daily":{"temperature_2m_max":[57.1,50],"temperature_2m_min":[44.4,40]}}
+    """.utf8), weather = Sky.read(sky, at: noon)
+    precondition(weather?.words == "Cloudy" && weather?.high == 57.1 && weather?.wet == Date(timeIntervalSince1970: 1_007_200) && weather?.trouble == nil)
+    precondition(Sky.read(Data("{}".utf8), at: noon) == nil && Sky.rough(12.3456) == 12.3 && Sky.degrees(-0.4) == "0\u{00B0}")
+    // What Eva gets, without telling her.
+    var told: [(String, [String: Any])] = []
+    let real = Eva.send
+    Eva.send = { told.append(($0, $1)) }
+    Eva.modeIsOn(signals: true)
+    Eva.isBack(after: 60, news: "One finished.", signals: true)
+    Eva.isBack(after: nil, news: nil, signals: false)
+    Eva.isReady()
+    Eva.send = real
+    precondition(told.map(\.0) == ["mode", "back", "back", "ready"] && told.map { $0.1["signals"] as? Bool ?? false } == [true, true, false, false])
+    precondition(told[1].1["gone"] as? Double == 60 && told[1].1["news"] as? String == "One finished." && told[2].1.isEmpty && told[3].1.isEmpty)
+    // Four other screens, four different parts, and over the clouds all of them have their turn.
+    precondition(MainActor.assumeIsolated { Set((0..<4).map(Walls.part)).count == 4 && Set(AwayWork.order).count == WorkPanel.Part.allCases.count })
     guard path != "--check" else { return print("checks passed, without a recording") }
     let recording = try! JSONDecoder().decode(Recording.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
     var motions = HandMotions(), start: Double?, knob = Knob(), turns = 0

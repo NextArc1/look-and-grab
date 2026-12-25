@@ -41,8 +41,41 @@ Two keyboard shortcuts:
 Say the name with nothing before or after it, or choose it from the menu bar.
 
 - **"Regular mode"** is the app as described above, with no effects. It always starts in this one.
-- **"Batman mode"** goes black, and a sonar wave uncovers your screens. After that, only the screen you look at stays bright, and windows land with a ping. If nobody is seen and nothing is touched for 20 seconds, all screens turn into a city in the rain. When you come back it wakes up, tells you how long you were gone and which Claude Code sessions finished in the meantime.
-- **"Iron Man mode"** powers up: a core lights, rings fly in, and your screens open up in hexagons. The emptiest screen becomes a board with the time, your Claude Code sessions, your next appointments and how busy the Mac is. It steps aside while your pointer is there, or while motions are on and you look at it. Windows you throw leave a trail of light and lock in. When a session finishes after at least two minutes of work, a voice says so. When one stops with an error, the screens flash red. If you leave, you fly over the clouds at night until you come back. The menu bar chooses the board's screen, or turns it off.
+- **"Batman mode"** goes black, with a batarang in the middle of each screen. They spin up, fly across all screens and cut the black away. Behind your windows is a bunker whose ceiling lights come on row by row; your own wallpaper is not touched and is back when you leave the mode. The emptiest screen becomes a sonar picture of a city, with your Claude Code sessions as marks over the roofs, the time and your next appointments. Only the screen you look at and the sonar stay bright, and windows land with a ping. If nobody is seen and nothing is touched for 20 seconds, all screens turn into a city in the rain, with a signal on the clouds now and then. When you come back it wakes up, tells you how long you were gone and which Claude Code sessions finished in the meantime.
+- **"Iron Man mode"** powers up: a core lights, rings fly in, and your screens open up in hexagons. Your leftmost screen becomes a board: the time, your Claude Code sessions with what each one is doing, your next appointments, the weather, the processor with each core, memory, graphics, disk, network, battery, the busiest apps, and a small map of your screens and windows. Click a part to open Claude, Calendar, Weather or Activity Monitor, or "Show my windows" to see what is behind it. Behind your windows, each of the other screens shows something live in the same style: your sessions in rings with their progress, the network around a globe that turns, your day as a dial with 24 hours, and the Mac's systems. Windows you throw leave a trail of light and lock in. A session counts as working while its sub-agents work, and the board says how many do. When a session finishes after at least two minutes of work, a chime plays and a line says so. This mode has no voice of its own: when it starts and when you come back, it tells the Eva app, if that is open. When one stops with an error, the screens flash red. If you leave, you fly over the clouds at night, and the work goes on over them: your sessions fly beside you, one screen says what finished since you left, and every 14 seconds one of the screens changes to something else. **These show your session titles and appointments to anybody who walks by.**
+- **"Iron Man mask"** works in every mode. A plate comes down over your camera picture, and you see your own face from inside the helmet, close and lit by the display in front of it. It takes about eight seconds to start: a light reads your face, a mark looks for your eye and locks on it, and then everything else opens. The calibration is only for show. The mark then follows your eye, gauges show the processor and the memory, and the time, battery, next appointment and your Claude Code sessions float at the sides and move with your head. It covers the MacBook's screen. Say it again, or "mask off", to take it off. Your picture is only shown, never saved.
+
+### Fifteen more modes
+
+Each one is a world of its own. It starts with a big entrance, then calms down so that you can work: a slow, dark scene behind your windows, and one live screen that shows the time, your next appointments, how busy the Mac is and what your Claude Code sessions are doing. After 20 seconds without you, all screens become one large moving scene. Say the name with "mode", such as **"Samurai mode"**, or use **More Modes** in the menu. The commands work only in their own mode, and are in the menu too.
+
+| Mode | What you see | What it does | Say |
+|---|---|---|---|
+| **Matrix** | Rain made of glowing code, and a world built from it | Reads out what your AIs are doing | "Show the code", "Read the code" |
+| **Starship** | A jump through space to planets, ice worlds and a black hole | Sets course for an AI that is working | "Set course" |
+| **Grid** | A race of light through a dark city | Each AI is a racer, and its trail is as long as its progress | "Show the race" |
+| **Sorcerer** | Rings of sparks that open into other places | Windows you throw go through a portal | "Open a portal" |
+| **Thunder** | A storm over water | Each AI is a storm cloud. Lightning strikes when one finishes | "Call the lightning" |
+| **Spider** | A web at night | Shows your open windows in a web | "Show the web" |
+| **Deep Sea** | A sunny reef with friendly fish, a turtle and whales, then a dive to glowing creatures | The live screen is an aquarium. Each AI is a fish that rises as it works. Has a breathing break | "Breathe with me", "End the break" |
+| **Mission Control** | A rocket launch, then the Earth from space | Work sprints of 15, 25 or 50 minutes, with a break after | "Start the countdown", "Start the short countdown", "Start the long countdown", "Stop the countdown", "How much time" |
+| **Focus** | One light in the dark, which opens into a gate over a lake | Darkens the screens you are not looking at, and counts your focused time | "Lights on", "Lights off", "Hold this screen" |
+| **Cinema** | An old movie theater and its street in the rain | Darkens the other screens while a film runs, and keeps news for later | "Lights down", "House lights" |
+| **Night Vision** | A lake and a ruin through night goggles | Shows you in the dark, as through the goggles | "White phosphor", "Green phosphor", "Lights out" |
+| **Heat Vision** | A city at night, seen by its heat | Shows you as a heat camera would. AIs get hotter the longer they work | "Iron glow" and the other colors in the menu |
+| **Neon City** | Wet streets full of neon | Each AI is a neon sign | "Read the signs" |
+| **Samurai** | A world painted in ink | Swiping down clears that whole screen, by minimizing its windows | "Clear this screen", "Clear all screens" |
+| **Arcade** | A flight through an old video game | Points when an AI finishes, with a high score | "Show my score" |
+
+Heat Vision only looks like a heat camera. A normal camera cannot measure heat, and its numbers are made up from how long an AI has worked. Night Vision brightens the picture, but cannot see in full darkness.
+
+**Moving Background** in the menu turns off the scene behind your windows. It also stops by itself while windows cover it, and in Low Power Mode. Some entrances have bright flashes.
+
+A session whose AI has answered while a command it started still runs, such as a long test, shows as "waiting for a command", for up to half an hour.
+
+Both the board and the mask guess how long a session still needs, from the steps it planned and how long it has taken. In a test with 79 past jobs the guess was within half or twice the real time about half of the time, so take it as a hint.
+
+The live screens step aside while your pointer is there, or while motions are on and you look at them. Iron Man's board stays when the pointer is there. The menu bar chooses their screen, or turns them off.
 
 The city and the clouds are **not a lock**. Your Mac locks when it would anyway.
 
@@ -74,9 +107,9 @@ You need a MacBook with macOS 14 or later, and Apple's free command line tools. 
 
 ## Teach it your look
 
-Click **Teach My Look** and look at each dot until it moves on. There are four on every screen. It then tests itself and tells you how often it was right. This takes about a minute and a half for five screens.
+The first time, a window opens. Click **Teach My Look** and look at each dot until it moves on. To stop, choose Stop Teaching in the menu bar. There are four on every screen. It then tests itself and tells you how often it was right. This takes about a minute and a half for five screens.
 
-After that it starts by itself whenever you open it. It lives in the menu bar as an eye, and closing its window leaves it running. If you change your screens, teach it again.
+After that it starts by itself whenever you open it. It lives in the menu bar as an eye and opens no window. Turning it on and off, teaching, testing, the modes and the instructions are all in its menu. If you change your screens, teach it again.
 
 ## Tips
 
@@ -92,9 +125,13 @@ After that it starts by itself whenever you open it. It lives in the menu bar as
 
 ## Privacy
 
-Everything happens on your Mac. Camera pictures and sound are never saved, and the app never connects to the internet. The names of the modes are understood by macOS on your Mac.
+Everything except the weather happens on your Mac. Camera pictures and sound are never saved or sent. The weather is only used in Iron Man mode, and only if you allow the location when macOS asks: [Open-Meteo](https://open-meteo.com) then gets your place to about 10 km every 15 minutes, and Apple is asked for the name of that place. Nothing else ever goes to the internet. The names of the modes are understood by macOS on your Mac.
 
-In Batman mode when you come back, and all the time in Iron Man mode, it reads Claude Code's own session files in `~/.claude/projects` to know which ones work, finished or stopped. Iron Man mode also asks to see your calendar; say no and the board works without it. Both show on your screen only, and nothing of them is kept.
+In every mode except Regular it reads Claude Code's own session files in `~/.claude/projects` to know which ones work, finished or stopped. These modes also ask to see your calendar; say no and they work without it. Both show on your screen only.
+
+Some modes read a little more, and it stays on your Mac too: Spider reads the titles of your open windows to show them, and Cinema looks at which app is playing a film. Night Vision and Heat Vision show your camera picture and never save it.
+
+A few modes remember numbers in the app's own settings: Focus your focused time today, Mission Control the sprint that runs, and Arcade your scores, with the internal IDs of the sessions it counted in the last four days. No titles are kept.
 
 It keeps two things in `~/Library/Application Support/LookAndGrab`: how you look at your screens, as numbers, and a list of which motions it saw and when, with how loud sounds were that might have been claps. The list has no names of apps or windows. Delete the folder to forget it all.
 
@@ -121,9 +158,16 @@ Apple's Vision framework finds your face, pupils and hand in each camera picture
 | `TextBox.swift`, `System.swift` | Dictation, volume and Mission Control |
 | `Styles.swift` | The modes, their voice and sounds, and noticing that you left |
 | `Show.swift` | Drawing over the screens, and Batman mode's pictures |
-| `Armor.swift` | Iron Man mode's pictures and its board |
+| `Cave.swift`, `Fling.swift` | Batman mode's signal, bunker, sonar screen and batarangs |
+| `Mask.swift` | The Iron Man mask |
+| `Armor.swift` | Iron Man mode's start, its flight over the clouds, and its board |
+| `Workshop.swift` | What is behind the windows in Iron Man mode, and the work that shows while you are gone |
+| `Weather.swift` | Gets the weather from Open-Meteo, which is free for non-commercial use (CC BY 4.0) |
+| `Machine.swift` | Reads the cores, graphics, disk, battery, network and busiest apps |
+| `World.swift` | What the fifteen worlds share: drawing, text, sound and commands |
+| `Worlds/` | One file for each of them |
 | `Glide/` | Window moving, slides and snaps, from [Fling](https://github.com/NextArc1/fling) |
-| `Check.swift` | Tests, which need no camera |
+| `Check.swift`, `WorldCheck.swift` | Tests, which need no camera, and pictures of the worlds |
 
 Run the tests with:
 

@@ -16,6 +16,19 @@ final class Eye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var choice = HandChoice()
     private var clap = DoubleClap()
     let ear = Ear()
+    private var onPicture: ((CVPixelBuffer, FacePlace?) -> Void)?
+    /// For the mask, only while it is on. Nil: nobody gets them. It shows the face so large that it needs a sharper picture.
+    func hand(to taker: ((CVPixelBuffer, FacePlace?) -> Void)?) {
+        control.async {
+            let sharpness: AVCaptureSession.Preset = taker == nil ? .hd1280x720 : .hd1920x1080
+            if !self.session.inputs.isEmpty, self.session.sessionPreset != sharpness, self.session.canSetSessionPreset(sharpness) {
+                self.session.beginConfiguration()
+                self.session.sessionPreset = sharpness
+                self.session.commitConfiguration()
+            }
+            self.queue.async { self.onPicture = taker }
+        }
+    }
     private let face: VNDetectFaceRectanglesRequest = {
         let request = VNDetectFaceRectanglesRequest()
         request.revision = VNDetectFaceRectanglesRequestRevision3
@@ -40,6 +53,8 @@ final class Eye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                 let input = try? AVCaptureDeviceInput(device: device) else { return "The MacBook's camera was not found." }
             let output = AVCaptureVideoDataOutput()
             output.alwaysDiscardsLateVideoFrames = true
+            // Without this it gives another format, which the mask would have to convert.
+            output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferMetalCompatibilityKey as String: true]
             output.setSampleBufferDelegate(self, queue: queue)
             guard session.canAddInput(input), session.canAddOutput(output) else { return "The camera could not be opened." }
             session.addInput(input)
@@ -70,7 +85,11 @@ final class Eye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let image = CMSampleBufferGetImageBuffer(buffer) else { return }
-        let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+        see(image, at: CMSampleBufferGetPresentationTimeStamp(buffer).seconds)
+    }
+    /// A check can give its own pictures.
+    func check(_ image: CVPixelBuffer) { queue.async { self.see(image, at: CACurrentMediaTime()) } }
+    private func see(_ image: CVPixelBuffer, at time: Double) {
         let handler = VNImageRequestHandler(cvPixelBuffer: image)
         try? handler.perform([face, hands])
         // The nearest face is the user's.
@@ -83,6 +102,9 @@ final class Eye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             let eyes = features.results?.first.flatMap { Self.eyes($0, in: size) }
             look = Look(yaw: yaw, pitch: pitch, eyeX: eyes.map { Double($0.x) }, eyeY: eyes.map { Double($0.y) })
         }
+        if let onPicture {
+            onPicture(image, nearest.flatMap { nearest in features.results?.first.flatMap { look == nil ? nil : Self.place($0, yaw: nearest.yaw?.doubleValue ?? 0, pitch: nearest.pitch?.doubleValue ?? 0, in: size) } })
+        }
         let all = (hands.results ?? []).compactMap(Self.points)
         let aspect = size.width / size.height, isBusy = Self.isBusy
         let isLock = clap.process(all, heard: ear.take(), aspect: aspect, at: time, isBusy: isBusy)
@@ -93,6 +115,24 @@ final class Eye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             time: time, look: look, events: events, isSteady: motions.isSteady, isHandSeen: hand != nil,
             hold: motions.hold, notes: clap.notes, scroll: motions.scroll)
         DispatchQueue.main.async { self.onSight?(sight) }
+    }
+
+    /// Both eyes and pupils, in picture heights.
+    static func place(_ face: VNFaceObservation, yaw: Double, pitch: Double, in size: CGSize) -> FacePlace? {
+        guard let marks = face.landmarks else { return nil }
+        let eyes = [(marks.leftEye, marks.leftPupil), (marks.rightEye, marks.rightPupil)].compactMap { eye, pupil -> (CGPoint, CGPoint)? in
+            guard let outline = eye?.pointsInImage(imageSize: size), let left = outline.min(by: { $0.x < $1.x }), let right = outline.max(by: { $0.x < $1.x }) else { return nil }
+            let middle = CGPoint(x: (left.x + right.x) / 2 / size.height, y: (left.y + right.y) / 2 / size.height)
+            let point = pupil?.pointsInImage(imageSize: size).first.map { CGPoint(x: $0.x / size.height, y: $0.y / size.height) }
+            return (middle, point ?? middle)
+        }.sorted { $0.0.x < $1.0.x }
+        guard eyes.count == 2 else { return nil }
+        // Closed lines where the shape is closed.
+        let lines = [(marks.faceContour, false), (marks.leftEyebrow, false), (marks.rightEyebrow, false), (marks.leftEye, true), (marks.rightEye, true), (marks.noseCrest, false), (marks.nose, false), (marks.outerLips, true)].compactMap { part, isClosed -> [CGPoint]? in
+            guard let points = part?.pointsInImage(imageSize: size).map({ CGPoint(x: $0.x / size.height, y: $0.y / size.height) }), let first = points.first else { return nil }
+            return isClosed ? points + [first] : points
+        }
+        return FacePlace(eyes: (eyes[0].0, eyes[1].0), pupils: (eyes[0].1, eyes[1].1), yaw: yaw, pitch: pitch, lines: lines)
     }
 
     /// The pupils from the middle of their eyes, in eye widths, on average over the eyes that can be seen.
@@ -189,12 +229,12 @@ struct Memory: Codable {
 }
 
 @MainActor
-final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class LookAndGrab: NSObject, NSApplicationDelegate {
     enum Mode { case idle, learn(Int), test(Int), mark, live }
     typealias Place = (screen: Int, x: Double, y: Double)
 
     private let eye = Eye()
-    private var screens: [NSScreen] = []
+    fileprivate(set) var screens: [NSScreen] = []
     /// In the order of `screens`.
     private var displays: [Display] = []
     private var borders: [Overlay] = []
@@ -204,7 +244,8 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var note: Overlay!
     private var panel: NSWindow!
     private let text = NSTextField(wrappingLabelWithString: "")
-    private var buttons: [NSButton] = []
+    /// Only the next step, if there is one. Everything is in the menu.
+    private let button = NSButton(title: "", target: nil, action: nil)
     private var status: NSStatusItem!
     private var hotKeys: HotKeys?
     /// Windows are changed one after the other, away from the main thread: leaving full screen takes seconds.
@@ -231,7 +272,8 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isWithTwo = false
     private var target: (screen: Int, part: Part)?
     private var closing: GrabbedWindow?
-    private var undos: [Undo] = []
+    /// What one motion did can be several windows.
+    private var undos: [[Undo]] = []
     private var knob = Knob()
     private var volumeBefore: Double?
     private var stretch = Stretch()
@@ -255,6 +297,17 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let sounds = Sounds()
     private let voice = Voice()
     private let keeper = BoardKeeper()
+    private let backdrop = Backdrop()
+    /// The mode, if it is one of the newer ones.
+    private var world: WorldState?
+    private let back = WorldBack()
+    /// Iron Man's screens behind the windows, and what goes on while the user is gone.
+    private let walls = Walls()
+    /// What the board shows, for the other screens.
+    private var latest = Board.Content()
+    private let work = AwayWork()
+    private var clearing = false
+    private let mask = Mask(), maskFeed = BoardKeeper()
     /// What still has to be said, until nobody speaks.
     private var toSay: [Agents.Session] = []
     private var presence = Presence()
@@ -272,7 +325,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func paintBorders() {
-        let color = style == .batman ? Show.cold.withAlphaComponent(0.55) : style == .ironMan ? Armor.ice.withAlphaComponent(0.8) : .systemBlue
+        let color = world?.world.color.withAlphaComponent(0.8) ?? (style == .batman ? Show.cold.withAlphaComponent(0.55) : style == .ironMan ? Armor.ice.withAlphaComponent(0.8) : .systemBlue)
         borders.forEach { $0.paint(.clear, border: color, width: style == .regular ? 8 : 2) }
     }
 
@@ -301,7 +354,9 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         \u{2022} Snap twice: closes the window with the red frame.
         \u{2022} Clap twice: locks the Mac.
 
-        Say "Iron Man mode", "Batman mode" or "Regular mode", with nothing before or after it. The menu can do it too.
+        Say "Iron Man mode", "Batman mode" or "Regular mode", with nothing before or after it. "Iron Man mask" puts the mask on, and "mask off" takes it off. The menu can do it too.
+
+        There are fifteen more, also with "mode" after the name: Matrix, Starship, Grid, Sorcerer, Thunder, Spider, Deep Sea, Mission Control, Focus, Cinema, Night Vision, Heat Vision, Neon City, Samurai and Arcade. Each has its own commands, such as "Show the race". The menu lists them while the mode is on.
 
         Undo the last change: Control + Option + Command + Z
         On or off: Control + Option + Command + L
@@ -346,6 +401,8 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Learned before the screens were kept with it.
         if memory.screens == nil, memory.model.screens.count == screens.count { memory.screens = frames }
         voice.onStyle = { [weak self] style in MainActor.assumeIsolated { self?.use(style) } }
+        voice.onWords = { [weak self] text in MainActor.assumeIsolated { self?.hear(text) } }
+        voice.onMask = { [weak self] order in MainActor.assumeIsolated { self?.mask(order) } }
         eye.ear.voice = voice
         eye.onSight = { [weak self] sight in MainActor.assumeIsolated { self?.see(sight) } }
         hotKeys = HotKeys { [weak self] key in
@@ -361,7 +418,8 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         AVCaptureDevice.requestAccess(for: .video) { isAllowed in
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 guard isAllowed else {
-                    return self.rest("The camera is not allowed. Turn it on in System Settings > Privacy & Security > Camera, then open this app again.")
+                    self.rest("The camera is not allowed. Turn it on in System Settings > Privacy & Security > Camera, then open this app again.")
+                    return self.showPanel()
                 }
                 // For the claps. Everything else works without it.
                 AVCaptureDevice.requestAccess(for: .audio) { _ in
@@ -374,7 +432,8 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } }
         }
         rest(isLearned ? "Starting\u{2026}" : Self.teachingText)
-        showPanel()
+        // Only for somebody who is new to it.
+        if !isLearned { showPanel() }
     }
 
     private static let teachingText = """
@@ -388,15 +447,11 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing: .buffered, defer: false)
         panel.title = "Look and Grab"
         panel.isReleasedWhenClosed = false
-        panel.delegate = self
         text.font = .systemFont(ofSize: 15)
         text.widthAnchor.constraint(equalToConstant: 512).isActive = true
-        buttons = [
-            NSButton(title: "Turn On", target: self, action: #selector(toggle)),
-            NSButton(title: "Teach My Look", target: self, action: #selector(learn)),
-            NSButton(title: "Test Without Learning", target: self, action: #selector(testAgain)),
-        ]
-        let stack = NSStackView(views: [text, NSStackView(views: buttons)])
+        button.target = self
+        button.keyEquivalent = "\r"
+        let stack = NSStackView(views: [text, button])
         stack.orientation = .vertical
         stack.spacing = 20
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
@@ -409,17 +464,14 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        showPanel()
+        if case .idle = mode, !isLearned { showPanel() } else { tell("Look and Grab is already open. It is the eye in the menu bar.") }
         return true
     }
-    /// It goes on in the menu bar. Teaching stops, and what was learned before stays.
-    func windowWillClose(_ notification: Notification) {
-        if case .live = mode { return }
-        guard case .idle = mode else {
-            if let data = try? Data(contentsOf: file), let old = try? JSONDecoder().decode(Memory.self, from: data) { memory = old }
-            if memory.screens == nil { memory.screens = frames }
-            return isLearned ? goLive() : rest(Self.teachingText)
-        }
+    /// What was learned before stays.
+    @objc private func stopTeaching() {
+        if let data = try? Data(contentsOf: file), let old = try? JSONDecoder().decode(Memory.self, from: data) { memory = old }
+        if memory.screens == nil { memory.screens = frames }
+        isLearned ? goLive() : rest(Self.teachingText)
     }
 
     private func readScreens() {
@@ -429,6 +481,9 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         borders.forEach { $0.orderOut(nil) }
         borders = screens.map { Overlay($0.frame, fontSize: 40) }
         show.use(screens)
+        backdrop.use(screens)
+        back.use(screens)
+        if walls.isOn { openWalls() }
         paintBorders()
     }
     @objc private func screensChanged() {
@@ -439,12 +494,17 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let waited = wantsLive
         rest("Your screens have changed, so it has to learn how you look at them. If you connect the same ones again, it goes on by itself.")
         wantsLive = waited
+        tell("Your screens have changed. Choose Teach My Look in the menu bar.")
     }
 
     @objc private func screenLocked() {
         isLocked = true
+        world?.power.left()
         show.clear()
+        work.stop(over: 0)
         keeper.stop()
+        walls.stop()
+        back.off()
         guard case .live = mode else { return }
         eye.stop()
         hideAll()
@@ -454,7 +514,14 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         show.clear()
         guard case .live = mode else { return }
         goLive()
-        if style != .regular { enter(saying: "Welcome back.") }
+        if let world {
+            back.start(world)
+            effect(.wake, at: nil, from: nil, size: .zero)
+            sound("wake", volume: 0.6)
+        } else if style != .regular {
+            enter(saying: "Welcome back.")
+            if style == .ironMan { openWalls(after: 0.5); Eva.isBack(after: nil, news: nil, signals: show.isPossible) }
+        }
         placeBoard()
     }
 
@@ -464,14 +531,18 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mode = .idle
         wantsLive = false
         eye.stop()
+        leaveWorld()
+        walls.stop()
         style = .regular
         keeper.stop()
+        backdrop.off()
         paintBorders()
         hideAll()
         text.stringValue = message
         showState()
     }
     private func hideAll() {
+        takeOff(isQuick: true)
         held = nil
         closing = nil
         target = nil
@@ -484,6 +555,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         presence = Presence()
         spotlight = Spotlight()
         show.clear()
+        work.stop(over: 0)
         sounds.hush()
         ([dot, ghost, note] + borders).forEach { $0?.orderOut(nil) }
     }
@@ -500,7 +572,9 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             : "To move windows, it needs your permission: turn on Look and Grab in System Settings > Privacy & Security > Accessibility. Then it works at once.\n\n" + Self.help
         showState()
         overview.watch()
-        if !Self.isChecking, !isLocked, let problem = eye.start() { rest(problem) }
+        if !Self.isChecking, !isLocked, let problem = eye.start() { rest(problem); showPanel() }
+        // Everything was cleared, also what the mode had put there.
+        world?.power.back()
     }
     @objc private func toggle() {
         switch mode {
@@ -511,14 +585,14 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showState() {
-        if let view = panel.contentView { panel.setContentSize(NSSize(width: 560, height: view.fittingSize.height)) }
         var isLive = false, isIdle = false
         if case .live = mode { isLive = true }
         if case .idle = mode { isIdle = true }
-        buttons[0].title = isLive ? "Turn Off" : "Turn On"
-        buttons[0].isEnabled = (isLive || isIdle) && isLearned
-        buttons[1].isEnabled = isLive || isIdle
-        buttons[2].isEnabled = (isLive || isIdle) && isLearned
+        button.isHidden = !isIdle
+        button.title = isLearned ? "Turn On" : "Teach My Look"
+        button.action = isLearned ? #selector(toggle) : #selector(learn)
+        if let view = panel.contentView { panel.setContentSize(NSSize(width: 560, height: view.fittingSize.height)) }
+        let isReady = isLive || isIdle
         showIcon()
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -528,19 +602,47 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.isEnabled = isEnabled
             menu.addItem(item)
         }
-        add(isLive ? "Turn Off (\u{2303}\u{2325}\u{2318}L)" : "Turn On (\u{2303}\u{2325}\u{2318}L)", #selector(toggle), buttons[0].isEnabled)
+        add(isLive ? "Turn Off (\u{2303}\u{2325}\u{2318}L)" : "Turn On (\u{2303}\u{2325}\u{2318}L)", #selector(toggle), isReady && isLearned)
         add("Undo Last Change (\u{2303}\u{2325}\u{2318}Z)", #selector(undo), !undos.isEmpty)
         menu.addItem(.separator())
+        let more = NSMenu()
+        more.autoenablesItems = false
         for one in Style.allCases {
             let item = NSMenuItem(title: "\(one.rawValue) Mode", action: #selector(chooseStyle), keyEquivalent: "")
             item.target = self
             item.representedObject = one.rawValue
             item.state = one == style ? .on : .off
             item.isEnabled = isLive
+            // The one that is on is also seen at once.
+            (one == .regular || one == .batman || one == .ironMan || one == style ? menu : more).addItem(item)
+        }
+        let others = NSMenuItem(title: "More Modes", action: nil, keyEquivalent: "")
+        others.submenu = more
+        menu.addItem(others)
+        let face = NSMenuItem(title: "Iron Man Mask", action: #selector(toggleMask), keyEquivalent: "")
+        face.target = self
+        face.state = mask.isOn ? .on : .off
+        face.isEnabled = isLive
+        menu.addItem(face)
+        if let world {
+            menu.addItem(.separator())
+            for (index, one) in world.power.commands.enumerated() {
+                let item = NSMenuItem(title: one.title, action: #selector(command), keyEquivalent: "")
+                item.target = self
+                item.tag = index
+                item.state = one.isOn ? .on : .off
+                menu.addItem(item)
+            }
+        }
+        if world != nil || style == .ironMan {
+            if world == nil { menu.addItem(.separator()) }
+            let item = NSMenuItem(title: "Moving Background", action: #selector(toggleMoving), keyEquivalent: "")
+            item.target = self
+            item.state = isMoving ? .on : .off
             menu.addItem(item)
         }
-        if style == .ironMan {
-            let item = NSMenuItem(title: "Board", action: nil, keyEquivalent: ""), places = NSMenu()
+        if style != .regular {
+            let item = NSMenuItem(title: world?.world.board ?? (style == .batman ? "Sonar Screen" : "Board"), action: nil, keyEquivalent: ""), places = NSMenu()
             places.autoenablesItems = false
             for (index, title) in ["Emptiest Screen"].enumerated().map({ (-1 - $0.offset, $0.element) }) + screens.indices.map({ ($0, name($0)) }) + [(-2, "Off")] {
                 let one = NSMenuItem(title: title, action: #selector(chooseBoard), keyEquivalent: "")
@@ -553,6 +655,9 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        if isReady { add("Teach My Look", #selector(learn)) } else { add("Stop Teaching", #selector(stopTeaching)) }
+        add("Test Without Learning", #selector(testAgain), isReady && isLearned)
+        menu.addItem(.separator())
         add("How to Use It\u{2026}", #selector(showPanel))
         menu.addItem(.separator())
         add("Quit Look and Grab", #selector(quit))
@@ -562,45 +667,192 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let one = (item.representedObject as? String).flatMap(Style.init) { use(one) }
     }
 
+    // MARK: The mask
+
+    @objc private func toggleMask() { mask(mask.isOn ? .off : .on) }
+    private func mask(_ order: Mask.Order) {
+        guard case .live = mode, !isLocked, !presence.isAway else { return }
+        // Its name said again takes it off.
+        guard order == .on, !mask.isOn else { return takeOff() }
+        // The camera sits over the MacBook's own screen, so there the face looks straight out.
+        let screen = screens.first { Self.number($0).map(CGDisplayIsBuiltin) == 1 } ?? screens[current ?? 0]
+        guard mask.open(on: screen) else { return say("This Mac cannot draw the mask") }
+        write("mask on")
+        eye.hand(to: mask.intake)
+        maskFeed.onContent = { [weak self] in self?.mask.update($0) }
+        maskFeed.start(.ironMan, on: nil)
+        // It must not stay invisible without a word.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.mask.isOn, self.mask.count == 0 else { return }
+            self.write("mask drew nothing, \(self.mask.state)")
+            self.takeOff(isQuick: true)
+            self.say("The mask gets no picture from the camera")
+        }
+        let isStill = { [weak self] in self?.mask.isOn == true }
+        mask.onStage = { [weak self] stage in
+            guard let self, isStill() else { return }
+            switch stage {
+            case .shut: self.sounds.play(.boom, volume: 0.6)
+            case .light: self.sounds.play(.power, volume: 0.6)
+            case .read: self.sounds.play(.sweep, volume: 0.35)
+            case .lock: self.sounds.play(.lock, volume: 0.7)
+            case .seek, .ready: break
+            }
+        }
+        showState()
+    }
+    private func takeOff(isQuick: Bool = false) {
+        guard mask.screen != nil else { return }
+        write("mask off")
+        maskFeed.stop()
+        if !isQuick { sounds.play(.down, volume: 0.6) }
+        // The picture moves until the plate is up.
+        mask.close(isQuick: isQuick) { [weak self] in self?.eye.hand(to: nil) }
+        if isQuick { eye.hand(to: nil) }
+        showState()
+    }
+
     // MARK: Styles
 
     private func use(_ new: Style) {
         guard case .live = mode, !isLocked else { return }
         write("style \(new.rawValue)")
         guard new != style || new == .regular else { return }
+        takeOff(isQuick: true)
+        leaveWorld()
+        walls.stop()
         style = new
         presence = Presence()
         spotlight = Spotlight()
         show.clear()
+        work.stop(over: 0)
         sounds.hush()
         paintBorders()
+        // The batarangs uncover it.
+        if new == .batman { backdrop.lightUp(after: Fling.flies) } else { backdrop.off() }
+        if let one = World.of(new) { return begin(one) }
+        if new == .ironMan { openWalls(after: 0.5); Eva.modeIsOn(signals: show.isPossible) }
         if new == .regular { tell("Regular mode") } else { enter(saying: new == .batman ? greeting() : "\(greeting()) All systems online.") }
         placeBoard()
         showState()
     }
-    /// The number of a screen, -1 for the emptiest, or -2 for none.
+    /// A world: its sounds are made first, so that they fit the picture.
+    private func begin(_ one: World) {
+        guard show.isPossible, WorldPainter.of(one) != nil else { style = .regular; showState(); return say("This Mac cannot draw this mode") }
+        let state = WorldState(one, self), chosen = style
+        world = state
+        show.world = state
+        state.looked = current
+        back.isMoving = isMoving
+        paintBorders()
+        sounds.prepare(one) { [weak self] in
+            guard let self, self.world === state, self.style == chosen, !self.isLocked else { return }
+            self.back.start(state, after: one.opens)
+            self.effect(.enter, at: nil, from: nil, size: .zero)
+            self.sounds.play(own: "enter", volume: 0.8)
+            for cue in one.cues { self.later(cue.at) { $0.sounds.play(own: cue.sound, volume: 0.8) } }
+            if !one.hello.isEmpty { self.later(min(one.enter * 0.5, 3.5)) { $0.speak("\(greeting()) \(one.hello)") } }
+            // The live screen comes when the start is over.
+            self.later(one.enter - 0.3) { if $0.world === state { $0.placeBoard(); state.power.start(); $0.refresh() } }
+        }
+        showState()
+    }
+    /// At the start, `wait` until the black covers everything.
+    private func openWalls(after wait: Double = 0) {
+        walls.isMoving = isMoving
+        walls.isResting = false
+        walls.start(screens, first: boardPlace, content: latest, after: wait)
+    }
+    /// Where Iron Man's board is, also while it is off.
+    private var boardPlace: NSScreen? { boardChoice >= 0 && screens.indices.contains(boardChoice) ? screens[boardChoice] : keeper.screen ?? screens.first }
+    private func leaveWorld() {
+        guard let old = world else { return }
+        old.power.stop()
+        eye.hand(to: nil)
+        back.off()
+        show.world = nil
+        show.shade([])
+        voice.words = []
+        world = nil
+        keeper.onContent = nil
+    }
+    private func hear(_ text: String) {
+        guard let world, case .live = mode, !isLocked, !presence.isAway else { return }
+        func plain(_ text: String) -> String {
+            var words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            while let first = words.first, ["hey", "ok", "okay", "please", "computer"].contains(first) { words.removeFirst() }
+            if words.last == "please" { words.removeLast() }
+            return words.joined()
+        }
+        let said = plain(text)
+        guard !said.isEmpty, let one = world.power.commands.first(where: { $0.heard.contains { plain($0) == said } }) else { return }
+        write("said a command")
+        one.action()
+        refresh()
+    }
+    @objc private func command(_ item: NSMenuItem) {
+        guard let all = world?.power.commands, all.indices.contains(item.tag) else { return }
+        all[item.tag].action()
+        refresh()
+    }
+    private var isMoving: Bool {
+        get { UserDefaults.standard.object(forKey: "moving") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "moving") }
+    }
+    @objc private func toggleMoving() {
+        isMoving.toggle()
+        back.isMoving = isMoving
+        walls.isMoving = isMoving
+        showState()
+    }
+    /// The number of a screen, -1 for the emptiest, or -2 for none. Iron Man has its own, which is the leftmost until another is chosen.
     private var boardChoice: Int {
-        get { UserDefaults.standard.object(forKey: "board") as? Int ?? -1 }
-        set { UserDefaults.standard.set(newValue, forKey: "board") }
+        get { style == .ironMan ? UserDefaults.standard.object(forKey: "board Iron Man") as? Int ?? 0 : UserDefaults.standard.object(forKey: "board") as? Int ?? -1 }
+        set { UserDefaults.standard.set(newValue, forKey: style == .ironMan ? "board Iron Man" : "board") }
     }
     @objc private func chooseBoard(_ item: NSMenuItem) {
         boardChoice = item.tag
         placeBoard()
+        if walls.isOn { openWalls() }
         showState()
     }
     private func placeBoard() {
         toSay = []
-        guard style == .ironMan, case .live = mode, !isLocked else { return keeper.stop() }
+        keeper.isResting = false
+        guard style != .regular, case .live = mode, !isLocked else { return keeper.stop() }
         keeper.onNews = { [weak self] in self?.tellNews($0) }
-        keeper.start(on: boardChoice == -2 ? nil : screens.indices.contains(boardChoice) ? screens[boardChoice] : BoardKeeper.emptiest(screens, not: current))
+        keeper.onContent = world.map { world in { world.content = $0; world.power.update($0) } }
+        if style == .ironMan {
+            keeper.onContent = { [weak self] in
+                guard let self else { return }
+                self.latest = $0
+                WorkPanel.note($0)
+                self.walls.update($0)
+                self.work.update($0)
+            }
+        }
+        keeper.onFill = { [weak self] content in
+            guard let self else { return }
+            content.screens = self.screens.map(\.frame)
+            content.looked = self.current
+        }
+        let builtIn = world?.world.usesCamera == true && boardChoice == -1 ? screens.first { Self.number($0).map(CGDisplayIsBuiltin) == 1 } : nil
+        keeper.start(style, on: builtIn ?? (boardChoice == -2 ? nil : screens.indices.contains(boardChoice) ? screens[boardChoice] : BoardKeeper.emptiest(screens, not: current)), world: world)
     }
     private func tellNews(_ news: [Agents.Session]) {
         // Who is away hears it on coming back.
-        guard style == .ironMan, !presence.isAway else { return }
+        guard style != .regular, !presence.isAway else { return }
+        // Batman is for concentrating: a ping and a line, and no talk.
+        if style == .batman {
+            sounds.play(.ping, volume: 0.4)
+            if let words = sentence(news) { tell(words.replacingOccurrences(of: "A.I.", with: "AI")) }
+            return
+        }
+        if let world, world.power.news(news) { return }
         toSay += news
         let hasStopped = news.contains { $0.state == .stopped }
-        if hasStopped { show.play(style, .alert, at: place) }
-        sounds.play(hasStopped ? .alert : .chime, volume: 0.5)
+        if hasStopped || world != nil { show.play(style, hasStopped ? .alert : .done, at: place) }
+        if world != nil { sound(hasStopped ? "alert" : "done", volume: 0.6) } else { sounds.play(hasStopped ? .alert : .chime, volume: 0.5) }
         if let words = sentence(news) { tell(words.replacingOccurrences(of: "A.I.", with: "AI")) }
         later(hasStopped ? 1.9 : 0.8) { $0.sayNews() }
     }
@@ -611,7 +863,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !toSay.isEmpty else { return }
         // Not into a dictation, or into a talk.
         if voice.isSomebodySpeaking || draft != nil { return later(3) { $0.sayNews() } }
-        if let words = sentence(toSay) { sounds.speak(words, as: style) }
+        if let words = sentence(toSay) { if style == .ironMan { Eva.tell(words) } else { sounds.speak(words, as: style) } }
         toSay = []
     }
     private var place: CGPoint {
@@ -620,13 +872,15 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func enter(saying words: String) {
         guard show.isPossible else { return say("This Mac cannot draw the effects") }
-        show.play(style, .enter, at: place)
+        let isIron = style == .ironMan
+        show.play(style, .enter, at: place) { if isIron { Eva.isReady() } }
         if style == .ironMan {
             sounds.play(.power)
         } else {
             sounds.play(.sweep, volume: 0.35)
-            // With the wave.
-            later(1.05) { $0.sounds.play(.boom) }
+            // As they leave, and as the black goes.
+            later(Fling.flies - 0.22) { $0.sounds.play(.throwing, volume: 0.8) }
+            later(Fling.flies + Fling.leg) { $0.sounds.play(.boom) }
         }
         later(2.6) { $0.sounds.speak(words, as: $0.style) }
     }
@@ -642,34 +896,64 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// What Batman does with each image.
     private func dress(_ sight: Eye.Sight) {
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+        if let world, sight.time - lookedAt < 0.5, world.looked != current { world.looked = current; world.power.look(at: current) }
+        // While the start runs, nobody is away yet.
+        if !presence.isAway, world?.power.staysAwake == true || show.scene?.kind == .enter { presence = Presence(); return }
         switch presence.see(isFace: sight.look != nil, isHand: sight.isHandSeen, idle: idle, at: sight.time) {
         case .left:
             leftOn = Date().addingTimeInterval(-Presence.pause)
             write("walked away")
+            takeOff(isQuick: true)
+            keeper.isResting = true
             show.light(nil)
             show.play(style, .away, at: place)
-            sounds.play(style == .ironMan ? .down : .sweep, volume: 0.3)
+            if let world {
+                world.power.left()
+                sound("away", volume: 0.5)
+                // Until it covers everything.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.presence.isAway == true { self?.back.isResting = true } }
+            } else {
+                sounds.play(style == .ironMan ? .down : .sweep, volume: 0.3)
+                if style == .ironMan {
+                    work.start(screens, first: boardPlace, left: leftOn, content: latest, after: 2.2)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.presence.isAway == true { self?.walls.isResting = true } }
+                }
+            }
         case .back:
             write("came back")
+            work.stop()
+            keeper.isResting = false
+            back.isResting = false
+            walls.isResting = false
+            world?.power.back()
+            if style == .batman { backdrop.lightUp(after: 0.4) }
             wakeUp(isQuick: idle < 0.4)
         case nil: break
         }
-        guard !presence.isAway, style == .batman else { return }
+        let dim = world?.world.dim ?? (style == .batman ? Show.dim : 0)
+        guard !presence.isAway, dim > 0 else { return }
         // The pointer counts too: somebody can work on a screen without looking up.
         var screen = sight.time - lookedAt < 0.5 ? current : nil
         if idle < 0.4, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) < 0.4 {
             screen = screens.firstIndex { $0.frame.contains(NSEvent.mouseLocation) } ?? screen
         }
-        if spotlight.look(at: screen, time: sight.time) { show.light(spotlight.screen) }
+        if spotlight.look(at: screen, time: sight.time) { show.light(spotlight.screen, sparing: keeper.screen, by: dim) }
     }
     private func wakeUp(isQuick: Bool) {
-        let left = leftOn
-        show.play(style, .wake, at: place)
-        sounds.play(style == .ironMan ? .power : .boom, volume: isQuick ? 0.4 : 0.7)
+        let left = leftOn, isIron = style == .ironMan
+        // Eva hears that it is over after she heard who is back, also if the news took longer.
+        var parts = 0
+        func done() { parts += 1; if parts == 2 { Eva.isReady() } }
+        show.play(style, .wake, at: place) { if isIron { done() } }
+        if world != nil { sound("wake", volume: isQuick ? 0.4 : 0.7) } else { sounds.play(style == .ironMan ? .power : .boom, volume: isQuick ? 0.4 : 0.7) }
         let agents = agents
         DispatchQueue.global(qos: .userInitiated).async {
             let news = Agents.sentence(agents.news(since: left))
             DispatchQueue.main.async { MainActor.assumeIsolated {
+                if self.style == .ironMan {
+                    Eva.isBack(after: Date().timeIntervalSince(left), news: news, signals: self.show.isPossible)
+                    return done()
+                }
                 var words = ["Welcome back."]
                 if let time = spoken(minutes: Date().timeIntervalSince(left)) { words.append("You were gone \(time).") }
                 if let news { words.append(news) }
@@ -707,8 +991,8 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hideAll()
         go(next)
         showState()
-        text.stringValue = "Look at each dot until it moves on. To stop, close this window."
-        if let problem = eye.start() { rest(problem) }
+        panel.orderOut(nil)
+        if let problem = eye.start() { rest(problem); showPanel() }
     }
 
     private func go(_ next: Mode) {
@@ -810,7 +1094,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
             Now press Turn On.
             """)
-        NSApp.activate(ignoringOtherApps: true)
+        showPanel()
     }
 
     // MARK: Live
@@ -828,16 +1112,20 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sight.notes.forEach { write($0) }
         now = sight.time
         // Nobody should grab a window that the board covers.
-        if style == .ironMan, onOff.isOn, let current { keeper.giveWay(on: screens[current], for: 4) }
+        let isMasked = mask.screen != nil && current.map { screens[$0] } == mask.screen
+        if style != .regular, onOff.isOn, let current { keeper.giveWay(on: screens[current], for: 4) }
         for event in sight.events {
             if case .palm(let length) = event {
                 if time(since: lookedAt) < 1, onOff.see(length, at: now) { showOnOff() }
+            } else if isMasked, held == nil, event != .lock {
+                // What it would act on is behind the mask.
+                continue
             } else if onOff.isOn || Self.isChecking || event == .lock || (event == .thumbUp && draft != nil) {
                 // Speaking can take longer than the motions stay on.
                 handle(event, at: now)
             }
         }
-        if let step = sight.scroll, canScroll, onOff.isOn {
+        if let step = sight.scroll, canScroll, onOff.isOn, !isMasked {
             scroller.push(step)
             onOff.act(at: now)
         }
@@ -860,7 +1148,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !onOff.isOn { scroller.stop() }
         write(onOff.isOn ? "motions on" : "motions off")
         if style != .regular {
-            if onOff.isOn { sounds.play(style == .ironMan ? .lock : .ping, volume: 0.35) }
+            if onOff.isOn { if world != nil { sound("on", volume: 0.4) } else { sounds.play(style == .ironMan ? .lock : .ping, volume: 0.35) } }
         } else {
             let sound = NSSound(named: onOff.isOn ? "Blow" : "Bottle")
             sound?.volume = 0.5
@@ -916,9 +1204,9 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if event == .lock {
             guard style != .regular, show.isPossible else { return lock() }
             show.play(style, .cut, at: place)
-            sounds.play(style == .ironMan ? .down : .cut)
+            if world != nil { sound("lock", volume: 0.7) } else { sounds.play(style == .ironMan ? .down : .cut) }
             // The black is there first. It locks whatever happens to the picture.
-            DispatchQueue.main.asyncAfter(deadline: .now() + (style == .ironMan ? 0.6 : 0.3)) { self.lock() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (world != nil ? 0.8 : style == .ironMan ? 0.6 : 0.3)) { self.lock() }
             return
         }
         if event == .scroll { canScroll = false }
@@ -996,6 +1284,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 showAll()
                 break
             }
+            if let world, let current, world.power.down(on: current) { break }
             guard let window = find() else { return record(event, "no window") }
             guard !window.window.isFullScreen else {
                 say("Pop your fist open first: a full screen window cannot be minimized")
@@ -1078,7 +1367,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             do {
                 try action()
                 DispatchQueue.main.async {
-                    if let undo { self.undos = self.undos.suffix(19) + [undo] }
+                    if let undo { self.undos = self.undos.suffix(19) + [[undo]] }
                     self.showState()
                 }
             } catch {
@@ -1151,8 +1440,11 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let height = NSScreen.screens[0].frame.height, frame = flipVertically(place.frame, mainDisplayHeight: height)
             let before = held.window.frame.map { flipVertically($0, mainDisplayHeight: height).middle }
             show.play(style, .ping, at: frame.middle, from: before, size: frame.size)
-            sounds.play(style == .ironMan ? .throwing : .ping, volume: 0.5)
-            if let screen = screens.first(where: { $0.frame.contains(frame.middle) }) { keeper.giveWay(on: screen) }
+            if world != nil { sound("ping", volume: 0.55) } else { sounds.play(style == .ironMan ? .throwing : .ping, volume: 0.5) }
+            if let screen = screens.first(where: { $0.frame.contains(frame.middle) }) {
+                keeper.giveWay(on: screen)
+                if screen == mask.screen { takeOff() }
+            }
         } else {
             NSSound(named: "Glass")?.play()
         }
@@ -1167,7 +1459,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     _ = try held.window.move(to: place.display, displays: displays)
                 }
                 DispatchQueue.main.async {
-                    if let undo { self.undos = self.undos.suffix(19) + [undo] }
+                    if let undo { self.undos = self.undos.suffix(19) + [[undo]] }
                     self.showState()
                 }
             } catch {
@@ -1180,7 +1472,10 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let last = undos.popLast() else { return NSSound.beep() }
         showState()
         worker.async {
-            do { try last.perform() } catch { DispatchQueue.main.async { self.say(MoveMessage.failure(error)) } }
+            // The last one was the lowest, so that they lie as before.
+            for one in last.reversed() {
+                do { try one.perform() } catch { DispatchQueue.main.async { self.say(MoveMessage.failure(error)) } }
+            }
         }
     }
 
@@ -1188,7 +1483,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// `frame` has its origin at the top left of the main screen, as windows do.
     private func show(_ frame: CGRect, _ message: String, _ color: NSColor) {
-        let color = color == .systemRed || style == .regular ? color : style == .batman ? Show.amber : Armor.ice
+        let color = color == .systemRed || style == .regular ? color : world != nil ? world!.world.color : style == .batman ? Show.amber : Armor.ice
         guard let main = NSScreen.screens.first else { return }
         ghost.paint(color.withAlphaComponent(0.3), radius: 14, border: color, width: 6)
         ghost.label.stringValue = message
@@ -1218,7 +1513,7 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSSound(named: "Basso")?.play()
         tell(message)
     }
-    private func tell(_ message: String) {
+    func tell(_ message: String) {
         let area = (current.map { screens[$0] } ?? NSScreen.screens[0]).visibleFrame
         note.setFrameOrigin(NSPoint(x: area.midX - 380, y: area.minY + 80))
         note.paint(NSColor.black.withAlphaComponent(0.8), radius: 18)
@@ -1247,6 +1542,47 @@ final class LookAndGrab: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try? handle.write(contentsOf: data)
         } else {
             try? data.write(to: file)
+        }
+    }
+}
+
+/// What the newer modes may use.
+extension LookAndGrab: Host {
+    var looked: Int? { current }
+    var boardScreen: NSScreen? { keeper.screen }
+    func speak(_ words: String) {
+        if voice.isSomebodySpeaking || draft != nil { return later(3) { $0.speak(words) } }
+        sounds.speak(words, as: style)
+    }
+    func sound(_ name: String, volume: Float) { sounds.play(own: name, volume: volume) }
+    func effect(_ kind: Scene.Kind, at origin: CGPoint?, from: CGPoint?, size: CGSize) { show.play(style, kind, at: origin ?? place, from: from, size: size) }
+    func shade(_ amounts: [Double], over seconds: Double) { show.shade(amounts, over: seconds) }
+    func camera(_ taker: ((CVPixelBuffer, FacePlace?) -> Void)?) { eye.hand(to: taker) }
+    func refresh() {
+        voice.words = world?.power.commands.flatMap(\.heard) ?? []
+        showState()
+    }
+    func clearScreen(_ index: Int, then: ((Int) -> Void)?) {
+        guard displays.indices.contains(index), !clearing else { then?(0); return }
+        clearing = true
+        let display = displays[index]
+        worker.async {
+            var undo: [Undo] = [], problem: Error?
+            do {
+                let listing = SystemWindows(), all = try listing.windows().filter { GrabbedWindow.isCandidate($0, on: display, ownProcessID: ProcessInfo.processInfo.processIdentifier) }
+                for (listed, found) in zip(all, listing.applicationWindows(for: all)) {
+                    guard let found, found.isStandard, !found.isMinimised, !found.window.isFullScreen else { continue }
+                    let window = GrabbedWindow(appName: found.appName, window: found.window, display: display, id: listed.id, frame: listed.frame)
+                    guard let before = try? Undo(window) else { continue }
+                    do { try found.window.setMinimised(true); undo.append(before) } catch { problem = error }
+                }
+            } catch { problem = error }
+            DispatchQueue.main.async {
+                self.clearing = false
+                if !undo.isEmpty { self.undos = self.undos.suffix(19) + [undo] } else if let problem { self.say(MoveMessage.failure(problem)) }
+                self.showState()
+                then?(undo.count)
+            }
         }
     }
 }
@@ -1288,6 +1624,16 @@ if CommandLine.arguments.contains("--check-sound") {
     MainActor.assumeIsolated { checkShow(CommandLine.arguments.last!) }
 } else if CommandLine.arguments.contains("--check-board") {
     MainActor.assumeIsolated { checkBoard(CommandLine.arguments.last!) }
+} else if CommandLine.arguments.contains("--check-mask-way") {
+    MainActor.assumeIsolated { checkMaskWay(CommandLine.arguments.last!) }
+} else if CommandLine.arguments.contains("--check-mask") {
+    MainActor.assumeIsolated { checkMask(CommandLine.arguments.last!) }
+} else if CommandLine.arguments.contains("--check-world-load") {
+    MainActor.assumeIsolated { checkWorldLoad(CommandLine.arguments.last!) }
+} else if let at = CommandLine.arguments.firstIndex(of: "--check-world") {
+    MainActor.assumeIsolated { checkWorld(Array(CommandLine.arguments[(at + 1)...])) }
+} else if CommandLine.arguments.contains("--check-cave") {
+    MainActor.assumeIsolated { checkCave(CommandLine.arguments.last!) }
 } else if CommandLine.arguments.contains("--check-load") {
     MainActor.assumeIsolated { checkLoad() }
 } else if CommandLine.arguments.contains("--check-windows") {
