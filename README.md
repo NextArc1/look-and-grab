@@ -38,18 +38,51 @@ Two keyboard shortcuts:
 
 ## Modes
 
-Say the name with nothing before or after it, or choose it from the menu bar.
+There are 18 modes, and a mask that works in all of them. Only one mode is on at a time, and choosing another one switches to it.
 
-- **"Regular mode"** is the app as described above, with no effects. It always starts in this one.
+### How to turn one on
+
+Look and Grab must be turned on and [know your look](#teach-it-your-look). The hand motions can stay off. Then do one of these:
+
+- **Say it:** the name and "mode", such as **"Samurai mode"**, and nothing else in the same sentence. This needs the microphone and speech recognition, which macOS asks for.
+- **Click it:** the eye in the menu bar, then the mode. Regular, Batman and Iron Man are right there, and the others are under **More Modes**.
+
+**To go back to normal, say "Regular mode".** The app always starts in Regular mode.
+
+| Mode | Say | In the menu |
+|---|---|---|
+| Regular | "Regular mode" | Regular Mode |
+| Batman | "Batman mode" | Batman Mode |
+| Iron Man | "Iron Man mode" | Iron Man Mode |
+| Matrix | "Matrix mode" | More Modes > Matrix Mode |
+| Starship | "Starship mode" | More Modes > Starship Mode |
+| Grid | "Grid mode" | More Modes > Grid Mode |
+| Sorcerer | "Sorcerer mode" | More Modes > Sorcerer Mode |
+| Thunder | "Thunder mode" | More Modes > Thunder Mode |
+| Spider | "Spider mode" | More Modes > Spider Mode |
+| Deep Sea | "Deep Sea mode" | More Modes > Deep Sea Mode |
+| Mission Control | "Mission Control mode" | More Modes > Mission Control Mode |
+| Focus | "Focus mode" | More Modes > Focus Mode |
+| Cinema | "Cinema mode" | More Modes > Cinema Mode |
+| Night Vision | "Night Vision mode" | More Modes > Night Vision Mode |
+| Heat Vision | "Heat Vision mode" | More Modes > Heat Vision Mode |
+| Neon City | "Neon City mode" | More Modes > Neon City Mode |
+| Samurai | "Samurai mode" | More Modes > Samurai Mode |
+| Arcade | "Arcade mode" | More Modes > Arcade Mode |
+| **Iron Man mask**, in any mode | "Iron Man mask". To take it off, "mask off" | Iron Man Mask, and again to take it off |
+
+### Regular, Batman, Iron Man and the mask
+
+- **"Regular mode"** is the app as described above, with no effects.
 - **"Batman mode"** goes black, with a batarang in the middle of each screen. They spin up, fly across all screens and cut the black away. Behind your windows is a bunker whose ceiling lights come on row by row; your own wallpaper is not touched and is back when you leave the mode. The emptiest screen becomes a sonar picture of a city, with your Claude Code sessions as marks over the roofs, the time and your next appointments. Only the screen you look at and the sonar stay bright, and windows land with a ping. If nobody is seen and nothing is touched for 20 seconds, all screens turn into a city in the rain, with a signal on the clouds now and then. When you come back it wakes up, tells you how long you were gone and which Claude Code sessions finished in the meantime.
 - **"Iron Man mode"** powers up: a core lights, rings fly in, and your screens open up in hexagons. Your leftmost screen becomes a board: the time, your Claude Code sessions with what each one is doing, your next appointments, the weather, the processor with each core, memory, graphics, disk, network, battery, the busiest apps, and a small map of your screens and windows. Click a part to open Claude, Calendar, Weather or Activity Monitor, or "Show my windows" to see what is behind it. Behind your windows, each of the other screens shows something live in the same style: your sessions in rings with their progress, the network around a globe that turns, your day as a dial with 24 hours, and the Mac's systems. Windows you throw leave a trail of light and lock in. A session counts as working while its sub-agents work, and the board says how many do. When a session finishes after at least two minutes of work, a chime plays and a line says so. This mode has no voice of its own: when it starts and when you come back, it tells the Eva app, if that is open. When one stops with an error, the screens flash red. If you leave, you fly over the clouds at night, and the work goes on over them: your sessions fly beside you, one screen says what finished since you left, and every 14 seconds one of the screens changes to something else. **These show your session titles and appointments to anybody who walks by.**
 - **"Iron Man mask"** works in every mode. A plate comes down over your camera picture, and you see your own face from inside the helmet, close and lit by the display in front of it. It takes about eight seconds to start: a light reads your face, a mark looks for your eye and locks on it, and then everything else opens. The calibration is only for show. The mark then follows your eye, gauges show the processor and the memory, and the time, battery, next appointment and your Claude Code sessions float at the sides and move with your head. It covers the MacBook's screen. Say it again, or "mask off", to take it off. Your picture is only shown, never saved.
 
 ### Fifteen more modes
 
-Each one is a world of its own. It starts with a big entrance, then calms down so that you can work: a slow, dark scene behind your windows, and one live screen that shows the time, your next appointments, how busy the Mac is and what your Claude Code sessions are doing. After 20 seconds without you, all screens become one large moving scene. Say the name with "mode", such as **"Samurai mode"**, or use **More Modes** in the menu. The commands work only in their own mode, and are in the menu too.
+Each one is a world of its own. It starts with a big entrance, then calms down so that you can work: a slow, dark scene behind your windows, and one live screen that shows the time, your next appointments, how busy the Mac is and what your Claude Code sessions are doing. After 20 seconds without you, all screens become one large moving scene. Once a mode is on, you can also say its own commands, in the last column. They work only in that mode, and are in the menu too.
 
-| Mode | What you see | What it does | Say |
+| Mode | What you see | What it does | Commands once it is on |
 |---|---|---|---|
 | **Matrix** | Rain made of glowing code, and a world built from it | Reads out what your AIs are doing | "Show the code", "Read the code" |
 | **Starship** | A jump through space to planets, ice worlds and a black hole | Sets course for an AI that is working | "Set course" |
@@ -62,7 +95,7 @@ Each one is a world of its own. It starts with a big entrance, then calms down s
 | **Focus** | One light in the dark, which opens into a gate over a lake | Darkens the screens you are not looking at, and counts your focused time | "Lights on", "Lights off", "Hold this screen" |
 | **Cinema** | An old movie theater and its street in the rain | Darkens the other screens while a film runs, and keeps news for later | "Lights down", "House lights" |
 | **Night Vision** | A lake and a ruin through night goggles | Shows you in the dark, as through the goggles | "White phosphor", "Green phosphor", "Lights out" |
-| **Heat Vision** | A city at night, seen by its heat | Shows you as a heat camera would. AIs get hotter the longer they work | "Iron glow" and the other colors in the menu |
+| **Heat Vision** | A city at night, seen by its heat | Shows you as a heat camera would. AIs get hotter the longer they work | "Iron glow", "White hot", "Black hot", "Full spectrum" |
 | **Neon City** | Wet streets full of neon | Each AI is a neon sign | "Read the signs" |
 | **Samurai** | A world painted in ink | Swiping down clears that whole screen, by minimizing its windows | "Clear this screen", "Clear all screens" |
 | **Arcade** | A flight through an old video game | Points when an AI finishes, with a high score | "Show my score" |
